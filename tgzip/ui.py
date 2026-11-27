@@ -44,6 +44,7 @@ QPushButton#danger:hover { background: #4e2733; border-color: #ff7a86; }
 QPushButton#danger:disabled { background: #221b24; color: #6f6274; border-color: #2d2331; }
 QPushButton#accent { background: #1c3540; color: #80d7e4; border-color: #2e5966; }
 QPushButton#accent:hover { background: #24434f; border-color: #80d7e4; }
+QPushButton#accent:checked { background: #2a5563; color: #c8f3fa; border-color: #80d7e4; }
 QPushButton#accent:disabled { background: #17222b; color: #5f7880; border-color: #22323b; }
 QLineEdit, QComboBox { background: #0f1828; border: 1px solid #33445f; border-radius: 4px; padding: 2px 6px; min-height: 18px; selection-background-color: #3868ae; }
 QLineEdit:focus, QComboBox:focus { border-color: #5996ff; }
@@ -554,6 +555,11 @@ class Window(QMainWindow):
         header.addStretch()
         self.panel_btn = button('Settings', self.show_panel)
         header.addWidget(self.panel_btn)
+        # The colour-coded Activity log, beside the other application-level control.
+        self.activity_toggle = button('Log', self.toggle_activity, 'accent')
+        self.activity_toggle.setCheckable(True)
+        self.activity_toggle.setToolTip('Show or hide the colour-coded Activity log with filters, Copy, and the daily log files.')
+        header.addWidget(self.activity_toggle)
         self.update_btn = button('Check updates', lambda: self.send('update'))
         self.update_btn.setToolTip('Install the latest GitHub version and restart. Stop active operations first.')
         header.addWidget(self.update_btn)
@@ -813,10 +819,6 @@ class Window(QMainWindow):
                                      'Skipped files are kept by Hunting rules and download again when the rules allow them.')
         self.queue_filter.currentIndexChanged.connect(lambda: self.request_queue_page(0))
         queue_heading.addWidget(self.queue_filter)
-        self.activity_toggle = button('Activity', self.toggle_activity)
-        self.activity_toggle.setCheckable(True)
-        self.activity_toggle.setToolTip('Show or hide the session log.')
-        queue_heading.addWidget(self.activity_toggle)
         queue.addLayout(queue_heading)
         self.total_label = ElidedLabel('No files queued', 'muted')
         queue.addWidget(self.total_label)

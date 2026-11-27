@@ -1,5 +1,13 @@
 # Validation and release limits
 
+## Patch release 1.0.15: Log button in the header — 27 November 2026
+
+The owner expected the log button beside **Check updates**. The Activity toggle moved from the queue header to the application header as **Log** (teal tool role, highlighted while the window is open); the queue header no longer has its own Activity button. The real render was shown to the owner at 1150×640 and 500×340 before publication.
+
+Python **3.12.16** on macOS: **279 tests**, 269 passed and ten skipped (Windows DPAPI and nine launcher tests that need PowerShell). Existing UI tests open and close the log through the moved button at normal and compact sizes. Compilation, the environment probe and whitespace checks passed. Offscreen renders at 1150×640 and 500×340 were inspected; the documentation preview was refreshed to v1.0.15.
+
+Real Windows rendering was not exercised.
+
 ## Patch release 1.0.14: downloads adapt to Telegram, and a colour-coded Activity window — 27 November 2026
 
 On 1.0.13 the owner saw full speed for about five seconds, then nothing for 30–60 seconds, repeatedly. Logs from that computer were not available. The pattern fits Telegram asking to wait after a burst of 40 parallel part requests, or parts stalling on a connection while the file waited up to 60 seconds. Both are now handled adaptively: parts in flight start at 16, halve once per Telegram wait, lose a quarter after a stall and grow by two after a calm window (4–48); a part not answered within 15 seconds is requested again over the next connection. The Activity window is colour-coded by kind with filter chips and counts, **Copy**, **Open log file**, **Open folder**, and today's earlier lines, as shown to the owner in a mockup first.
