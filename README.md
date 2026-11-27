@@ -22,6 +22,8 @@ The launcher installs **cryptg 0.6.0** automatically on Python 3.11–3.14 and c
 
 The normal Windows launcher automatically uses Python 3.14 with cryptg in `.venv-py314`, including when upgrading from a Python 3.15 environment. The old `.venv` is retained. If Python 3.14 is missing, the official full runtime is downloaded to `%LOCALAPPDATA%\TelegramZipDesktop\runtime` and checked against a pinned SHA-256 before use. System Python, PATH, file associations, credentials, and downloads are unchanged. Source development on Python 3.11–3.15 remains supported.
 
+If the connection to Telegram is lost (network outage, sleep, router restart), the app reconnects by itself and continues every file from its partial data; files are not marked Failed while Telegram is unreachable. Closed connections to Telegram's file data centres are reopened too. The Activity log is also saved daily in `%LOCALAPPDATA%\TelegramZipDesktop\logs` (30 days kept), with the account type (Premium or not), every finished file with its time and speed, Telegram waits, and download statistics every ten minutes, so slow days can be diagnosed.
+
 Intermediate download progress is batched into one database transaction about once per second for all transfers. Combined statistics refresh about four times per second, instead of rescanning the queue for every file callback. Completion and stop/error state changes commit the latest progress immediately; pause and orderly shutdown also flush pending checkpoints. Resume still uses the actual `.part` file length, so a stale display checkpoint cannot cause the whole file to restart.
 
 ## What is included
@@ -43,7 +45,8 @@ Intermediate download progress is batched into one database transaction about on
 - Original filenames are preserved, including extension case and long names. Only collisions add a removable prefix such as `__dup_2__`; Windows-invalid characters still need replacement.
 - Completed archives saved with old numbered names are restored automatically for the selected chat, including files in `wrong_archives`, using verified Telegram metadata and a recoverable rename journal.
 - Automatic background checks with installed WinRAR after each download, while other files download, plus **Check archives** for previously downloaded files. WinRAR's test decompresses every file and compares its CRC, so the queue shows **Intact**, **Damaged**, or **Password**. Three confirmed failures move a damaged archive to `wrong_archives\damaged` and a password-protected one to `wrong_archives\password`, without overwriting existing files.
-- Pause, resume, stop, network retries (a timeout fails only that file, never the whole queue), rate-limit waits, and resumable `.part` files.
+- Pause, resume, stop, automatic reconnection after network outages, network retries (a timeout fails only that file, never the whole queue), rate-limit waits, and resumable `.part` files.
+- Daily Activity log files with per-file times and speeds, Telegram waits, and download statistics every ten minutes.
 - **Finish current** completes active downloads and pending archive checks, then stops without starting another archive. **Start** continues the remaining queue.
 - Durable SQLite queue and incremental history-scan checkpoints, isolated by Telegram account and chat. The queue database can live in another local or synced folder (such as Dropbox), and **Backup** saves checked ZIP snapshots next to it. A verified automatic backup is also made in the background once per day when the app opens (`backups\auto`, newest 60 kept).
 - QR sign-in with automatic code refresh and optional two-step verification password.

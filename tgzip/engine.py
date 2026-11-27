@@ -20,6 +20,8 @@ from .archive_check import check_archive, find_winrar, quarantine_destination, m
 from .filename_restore import legacy_source, fingerprint, rename_completed, restore_move
 from .queue_backup import backup_before_update, backup_queue, copy_queue, daily_backup
 from .legacy_import import adopt, find_old_files, remove_empty_old_folders
+from .connection import reset_closed_file_connections
+from .diagnostics import ActivityLog, DownloadStats, size_text, duration_text
 from updater import UpdateError, UpdateCancelled, prepare_update, load_plan
 
 # Server-requested waits, including FLOOD_PREMIUM_WAIT download throttling of
@@ -29,6 +31,9 @@ FLOOD_WAITS = (errors.FloodWaitError, errors.FloodPremiumWaitError)
 # which is an OSError subclass: never treat it as a disk error.
 NETWORK_ERRORS = (ConnectionError, asyncio.TimeoutError, errors.ServerError)
 FILE_RETRIES = 5
+# A repeated Telegram wait of the same kind is logged once per minute;
+# the download statistics count every one.
+WAIT_LOG_INTERVAL = 60
 
 
 def network_delay(failures):
@@ -84,13 +89,21 @@ class Bridge(QObject):
             try:
                 result.result()
             except Exception as exc:
-                self.event.emit('error', error_text(exc))
+                # Through the engine, so the message also reaches the daily log file.
+                self.engine.emit('error', error_text(exc))
         future.add_done_callback(report)
 
 
 class Engine:
     def __init__(self, data_dir, emit):
-        self.data_dir, self.emit = data_dir, emit
+        self.data_dir = data_dir
+        # Activity messages are also kept in daily files for diagnosing slow days.
+        self.activity_log = ActivityLog(Path(data_dir) / 'logs')
+        def emit_and_record(name, value):
+            if name in {'log', 'error'}:
+                self.activity_log.write(value if name == 'log' else f'Error: {value}')
+            emit(name, value)
+        self.emit = emit_and_record
         self.settings_path = data_dir / 'settings.json'
         self.vault = Vault(data_dir / 'credentials.dpapi')
         self.settings = load_settings(self.settings_path)
@@ -120,6 +133,12 @@ class Engine:
         self.queue_request = 0
         self.queue_dirty = False
         self.limiter = DownloadLimiter(self.settings.get('speed_limit'))
+        # One reconnection at a time; every transfer that lost the connection waits for it.
+        self.reconnect_lock = asyncio.Lock()
+        self.stats = DownloadStats()
+        # Transfers sleeping for a Telegram wait, a retry delay or a reconnection.
+        self.waiting = set()
+        self.wait_logged = {}
         # Global skip rules of the running download pass; None while idle.
         self.rules = None
 
@@ -443,6 +462,61 @@ class Engine:
             self.secrets['session'] = self.client.session.save()
             self.vault.save(self.secrets)
 
+    async def recover_connection(self):
+        """Restore Telegram connections after a network error that Telethon stopped retrying.
+
+        Returns True when a lost connection explained the error: the caller then
+        retries without spending its retry budget. While Telegram is unreachable
+        this waits (Stop and Pause still apply) instead of failing the rest of the
+        queue file by file.
+        """
+        client = self.client
+        connected = getattr(client, 'is_connected', None)
+        if not callable(connected):
+            return False
+        closed = reset_closed_file_connections(client)
+        if closed:
+            self.stats.reconnects += 1
+            self.emit('log', f'Reconnecting {closed} closed Telegram file connection(s). '
+                             'Downloads continue automatically.')
+        if connected():
+            return bool(closed)
+        async with self.reconnect_lock:
+            started, failures = time.monotonic(), 0
+            while not client.is_connected():
+                await self.gate.wait()
+                if failures == 0:
+                    self.emit('log', 'Telegram connection lost. Reconnecting automatically; partial files are '
+                                     'kept and downloads continue when Telegram is reachable. Stop remains available.')
+                try:
+                    await asyncio.wait_for(client.connect(), 120)
+                except (OSError, errors.ServerError) as exc:
+                    failures += 1
+                    delay = network_delay(failures)
+                    if failures % 10 == 1:
+                        self.emit('log', f'Telegram is still unreachable ({type(exc).__name__}); '
+                                         f'next attempt in {delay} seconds.')
+                    await asyncio.sleep(delay)
+                else:
+                    self.stats.reconnects += 1
+                    reset_closed_file_connections(client)
+                    self.emit('log', f'Reconnected to Telegram after {duration_text(time.monotonic() - started)}.')
+        return True
+
+    def note_wait(self, exc, label=''):
+        """Count a Telegram wait and log it, once a minute per kind and request."""
+        kind = 'non-Premium download limit' if isinstance(exc, errors.FloodPremiumWaitError) else 'rate limit'
+        self.stats.wait(kind, exc.seconds)
+        request = getattr(exc, 'request', None)
+        name = type(request).__name__.removesuffix('Request') if request is not None else ''
+        now = time.monotonic()
+        key = (label, kind, name)
+        if now - self.wait_logged.get(key, -WAIT_LOG_INTERVAL) < WAIT_LOG_INTERVAL:
+            return
+        self.wait_logged[key] = now
+        where = f' for {name}' if name else ''
+        self.emit('log', f'{label}Telegram {kind}{where}: waiting {exc.seconds} seconds. Stop remains available.')
+
     async def update_application(self):
         cancel = threading.Event()
         # An update backs up the queue in use; an unavailable queue folder blocks it.
@@ -539,6 +613,9 @@ class Engine:
             me = await self.client.get_me()
             self.account = me.id
             self.emit('account', {'name': ' '.join(filter(None, [me.first_name, me.last_name])), 'id': me.id})
+            self.emit('log', 'Telegram account: Premium.' if getattr(me, 'premium', False) else
+                      'Telegram account: not Premium. Telegram may slow downloads of accounts without Premium; '
+                      'such waits are reported in the Activity log.')
             self.emit('qr', None)
             await self.refresh()
         finally:
@@ -614,7 +691,12 @@ class Engine:
                     except FLOOD_WAITS as exc:
                         self.emit('log', f'Filename restoration: Telegram requested a {exc.seconds}-second wait.')
                         await asyncio.sleep(max(exc.seconds, 1))
-                    except NETWORK_ERRORS as exc:
+                    except (OSError, errors.ServerError) as exc:
+                        if await self.recover_connection():
+                            failures = 0
+                            continue
+                        if not isinstance(exc, NETWORK_ERRORS):
+                            raise
                         failures += 1
                         if failures > FILE_RETRIES:
                             raise
@@ -841,6 +923,7 @@ class Engine:
         if not cursor:
             self.emit('log', 'Scanning full history for ZIP and RAR archives. Existing queue entries are preserved.')
         count, last, failures = 0, 0, 0
+        started = time.monotonic()
         while True:
             try:
                 # Telegram's document filter skips text, photo and video messages server-side.
@@ -868,7 +951,13 @@ class Engine:
                 # Resume from the saved checkpoint after the requested wait.
                 self.emit('log', f'Scan: Telegram requested a {exc.seconds}-second wait. Scanning continues automatically.')
                 await asyncio.sleep(max(exc.seconds, 1))
-            except NETWORK_ERRORS as exc:
+            except (OSError, errors.ServerError) as exc:
+                if await self.recover_connection():
+                    # A restored connection resumes from the checkpoint without counting a failure.
+                    failures = 0
+                    continue
+                if not isinstance(exc, NETWORK_ERRORS):
+                    raise
                 # Consecutive failures without progress eventually stop the scan; the checkpoint stays.
                 failures += 1
                 if failures > FILE_RETRIES:
@@ -877,7 +966,8 @@ class Engine:
                 self.emit('log', f'Scan: network problem ({type(exc).__name__}); retry {failures}/{FILE_RETRIES} '
                                  f'in {delay} seconds from the saved position.')
                 await asyncio.sleep(delay)
-        self.emit('log', f'Scan complete: checked {count:,} files. ZIP and RAR queue saved.')
+        self.emit('log', f'Scan complete: checked {count:,} files in {duration_text(time.monotonic() - started)}. '
+                         'ZIP and RAR queue saved.')
         self.apply_rules(account, chat)
         self.snapshot()
 
@@ -895,9 +985,12 @@ class Engine:
             self.emit('log', 'WinRAR is not configured. Downloads will remain Unchecked. Select WinRAR… and use Check archives later.')
         wake = asyncio.Event()
         finished = asyncio.Event()
+        downloads_done = None
 
         async def produce():
+            nonlocal downloads_done
             await self.download_jobs(wake)
+            downloads_done = time.monotonic()
             finished.set()
             wake.set()
             if executable and self.kind == 'downloading':
@@ -911,6 +1004,10 @@ class Engine:
             tasks.create_task(produce(), name='Archive downloads')
             if executable:
                 tasks.create_task(self.verify_pending(wake, finished), name='Archive checks')
+        if executable and downloads_done is not None and time.monotonic() - downloads_done >= 10:
+            # Hunt all moves to the next chat only after these checks.
+            self.emit('log', f'Archive checks after the last download took '
+                             f'{duration_text(time.monotonic() - downloads_done)}.')
         if self.finish_requested:
             self.emit('log', 'Current downloads and pending checks finished. Start continues the remaining queue.')
         else:
@@ -950,6 +1047,14 @@ class Engine:
         self.rules = self.build_rules()
         self.apply_rules(account, chat, self.rules)
         self.snapshot()
+        self.stats = DownloadStats()
+        self.waiting.clear()
+        limit = speed_limit(self.settings.get('speed_limit'))
+        summary = self.store.summary(account, chat)
+        waiting = summary['total'] - summary['complete'] - summary['skipped']
+        self.emit('log', f"Download pass: {waiting:,} archives to download in this chat, up to "
+                         f"{parallel_downloads(self.settings.get('parallel_downloads'))} at a time, speed limit "
+                         f"{f'{limit:g} MB/s' if limit else 'Unlimited'}.")
 
         active = 0
         failed = False
@@ -1011,6 +1116,10 @@ class Engine:
                 if now - last_checkpoint >= 1:
                     self.store.flush_progress()
                     last_checkpoint = now
+                self.stats.sample(len(self.transfers), len(self.waiting & self.transfers.keys()),
+                                  parallel_downloads(self.settings.get('parallel_downloads')))
+                if report := self.stats.report():
+                    self.emit('log', report)
                 self.emit_transfers()
                 if self.queue_dirty:
                     self.snapshot()
@@ -1024,6 +1133,9 @@ class Engine:
             self.rules = None
             self.store.flush_progress()
             self.emit_transfers()
+            if report := self.stats.report(final=True):
+                self.emit('log', report)
+            self.emit('log', self.stats.pass_summary())
 
     def prepare_filename(self, job, message, filenames):
         if job['naming_version'] < 2:
@@ -1071,7 +1183,16 @@ class Engine:
         self.store.update(account, chat, after, state='downloading', error='')
         self.queue_dirty = True
         downloaded = False
+        started = time.monotonic()
+        first_offset = None
+        waited = 0.0
         def progress(done, speed):
+            nonlocal first_offset
+            if first_offset is None:
+                # The resume offset: bytes from an earlier attempt are not counted.
+                first_offset = done
+            else:
+                self.stats.received += max(0, done - self.transfers[after]['done'])
             self.store.stage_progress(account, chat, job['message'], done)
             if done == job['size']:
                 # Durable evidence before final rename lets a restart recover
@@ -1081,38 +1202,70 @@ class Engine:
             self.transfers[after].update(done=done, speed=speed, updated=time.monotonic())
             self.emit('progress', {'done': done, 'size': job['size'], 'speed': speed,
                                    'message': job['message']})
+        async def pause(seconds):
+            nonlocal waited
+            # Counted as an occupied slot that is not transferring.
+            self.waiting.add(after)
+            began = time.monotonic()
+            try:
+                progress(self.transfers[after]['done'], 0)
+                await asyncio.sleep(seconds)
+            finally:
+                waited += time.monotonic() - began
+                self.waiting.discard(after)
         try:
             retries = 0
+            message = None
             while True:
                 try:
                     await self.gate.wait()
-                    # Fresh message refreshes expired file references on every retry/resume.
-                    message = await self.client.get_messages(self.dialogs[chat].input_entity, ids=job['message'])
-                    if not message or not message.document:
-                        raise TransferError('Message was deleted or the attachment is no longer accessible.')
-                    if str(message.document.id) != job['document'] or message.document.size != job['size']:
-                        raise TransferError('The attachment changed since scanning. The old partial file was preserved.')
-                    self.prepare_filename(job, message, filenames)
-                    self.transfers[after].update(name=job['name'], path=job['path'])
+                    if message is None:
+                        # A fresh message refreshes expired file references after errors.
+                        message = await self.client.get_messages(self.dialogs[chat].input_entity, ids=job['message'])
+                        if not message or not message.document:
+                            raise TransferError('Message was deleted or the attachment is no longer accessible.')
+                        if str(message.document.id) != job['document'] or message.document.size != job['size']:
+                            raise TransferError('The attachment changed since scanning. The old partial file was preserved.')
+                        self.prepare_filename(job, message, filenames)
+                        self.transfers[after].update(name=job['name'], path=job['path'])
                     await download(self.client, message, job, self.gate, progress, limiter=self.limiter)
                     break
                 except FLOOD_WAITS as exc:
                     # Honoring a requested wait never consumes a connection retry,
-                    # so many parallel files cannot fail on short rate limits.
-                    kind = 'non-Premium download limit' if isinstance(exc, errors.FloodPremiumWaitError) else 'rate limit'
-                    self.emit('log', f'Telegram {kind}: waiting {exc.seconds} seconds. Stop remains available.')
-                    progress(self.transfers[after]['done'], 0)
-                    await asyncio.sleep(max(exc.seconds, 1))
-                except (*NETWORK_ERRORS, errors.FileReferenceExpiredError) as exc:
+                    # so many parallel files cannot fail on short rate limits. The
+                    # message stays valid, so resuming asks Telegram for nothing extra.
+                    self.note_wait(exc)
+                    await pause(max(exc.seconds, 1))
+                except (OSError, errors.ServerError, errors.FileReferenceExpiredError) as exc:
+                    message = None
+                    if not isinstance(exc, errors.FileReferenceExpiredError):
+                        self.waiting.add(after)
+                        try:
+                            recovered = await self.recover_connection()
+                        finally:
+                            self.waiting.discard(after)
+                        if recovered:
+                            # The connection was lost, not this file: retry it free of charge.
+                            continue
+                        if not isinstance(exc, NETWORK_ERRORS):
+                            raise
                     if retries == FILE_RETRIES:
                         raise
                     retries += 1
+                    self.stats.retries += 1
                     self.emit('log', f'Connection retry {retries}/{FILE_RETRIES} ({type(exc).__name__}). Partial file saved.')
-                    progress(self.transfers[after]['done'], 0)
-                    await asyncio.sleep(2 ** retries)
+                    await pause(2 ** retries)
             self.store.update(account, chat, after, done=job['size'], state='done', error='',
                               verification='pending', verification_error='')
             downloaded = True
+            self.stats.finished(job['size'])
+            elapsed = time.monotonic() - started
+            fetched = job['size'] - (first_offset or 0)
+            resumed = f', resumed from {size_text(first_offset)}' if first_offset else ''
+            self.emit('log', f"Downloaded {job['name']} ({size_text(job['size'])}) in {duration_text(elapsed)}, "
+                             f"{size_text(fetched / max(elapsed, .001))}/s{resumed}; file DC "
+                             f"{getattr(message.document, 'dc_id', '?')}; waits {duration_text(waited)}, "
+                             f"connection retries {retries}.")
             # The durable pending state is the check queue. Notify its one
             # consumer, then continue downloading without awaiting WinRAR.
             wake.set()
@@ -1124,6 +1277,7 @@ class Engine:
         except Exception as exc:
             reason = error_text(exc)
             self.store.update(account, chat, after, state='error', error=reason)
+            self.stats.failure()
             self.emit('log', f'File #{after}: {reason}')
             # Disk errors should not cause the rest of the queue to fail in a loop.
             # A network timeout only fails this file; the pool keeps going.

@@ -262,7 +262,7 @@ If the configured folder is missing at startup (for example, the drive is discon
 
 DPAPI normally binds saved secrets to the same Windows user on the same computer. Copying the encrypted file to another computer is not a migration method: sign in again there. DPAPI does not protect against malicious code already running as your Windows user. Downloaded archives and queue metadata are **not** encrypted by the app.
 
-The project directory also contains `.venv`, `.setup.lock`, `setup.log`, and `startup.log` after launch. Setup logs contain package-install output. The on-screen Activity panel is kept in memory. The application avoids logging credentials, raw RPC requests, passwords, or QR URLs.
+The project directory also contains `.venv`, `.setup.lock`, `setup.log`, and `startup.log` after launch. Setup logs contain package-install output. Everything shown in Activity (the window keeps the latest 500 lines) is also saved to `%LOCALAPPDATA%\TelegramZipDesktop\logs\activity-<date>.log`, one file per day; the newest 30 days are kept. These files contain chat names, file names, folders and download statistics. The application avoids logging credentials, raw RPC requests, passwords, or QR URLs.
 
 To remove the application, sign out first if possible, close it, then delete its project folder and its Local AppData folder. Downloaded archives are in your chosen download folder and must be removed separately if desired. You can also revoke this device from Telegram's Devices screen.
 
@@ -277,9 +277,10 @@ To remove the application, sign out first if possible, close it, then delete its
 | QR login expires | The app refreshes it automatically. Verify phone connectivity and the Devices screen. |
 | Channel missing | Confirm account ID and access in the official app, then Refresh chats. |
 | No files found | Check that attachments have `.zip` / `.rar` names, or a matching MIME type when nameless. Scan only processes messages newer than its saved checkpoint. |
-| Telegram did not respond in time (timeout) | A short network outage. The file is retried up to five times (about a minute); if it still fails it is marked Failed and the rest of the queue continues. Start retries failed files. Scans also wait and continue from their saved position. |
+| Telegram connection lost | After a network outage, sleep or router restart the app reconnects by itself (attempts every 5–60 seconds) and Activity says **Reconnected to Telegram after …**. Files keep their partial data and are not marked Failed while Telegram is unreachable; Stop remains available. |
+| Telegram did not respond in time (timeout) | Telegram stopped answering while the connection itself stayed open. The file is retried up to five times (about a minute); if it still fails it is marked Failed and the rest of the queue continues. Start retries failed files. Scans also wait and continue from their saved position. |
 | Telegram rate limit | Activity shows the required wait, including the non-Premium download limit. The file waits and then continues automatically; it is not marked as failed. Leave it running, or Stop and try later. |
-| Slow downloads | Check that Speed limit is Unlimited if you want maximum throughput. Speed also depends on Telegram, your connection and account limits. Use Parallel downloads to choose 1–20 simultaneous transfers. More transfers do not guarantee proportionally more speed; reduce concurrency if Telegram repeatedly asks you to wait. |
+| Slow downloads | Check that Speed limit is Unlimited if you want maximum throughput. Speed also depends on Telegram, your connection and account limits. Use Parallel downloads to choose 1–20 simultaneous transfers. More transfers do not guarantee proportionally more speed; reduce concurrency if Telegram repeatedly asks you to wait. See **Diagnosing slow days** below. |
 | Disk full or permission error | Free space or restore permission for the recorded path, then Start. Entries with downloaded data keep their recorded paths when the base folder changes. |
 | Expected files are not downloading | Open the **Skipped** queue view and hover over a row. Adjust or turn off **Name filter**, or turn off **Skip already downloaded**, in Hunting. |
 | Unchecked | Install WinRAR, select WinRAR.exe with WinRAR…, then click Check archives. |
@@ -287,6 +288,18 @@ To remove the application, sign out first if possible, close it, then delete its
 | Damaged or Password | Open `wrong_archives\damaged` or `wrong_archives\password` beside the download. The file was retained after three confirmed errors; hover over the row for the WinRAR codes. |
 | Existing destination differs | Move the conflicting file aside before retrying. The application does not overwrite it. |
 | Attachment changed or was deleted | The old partial is preserved; that queue item cannot be safely resumed. A fresh repost with a new message ID can be discovered by Scan archives. |
+
+### Diagnosing slow days
+
+Activity and the daily log files report what limits downloading:
+
+- **Telegram account: Premium / not Premium** after sign-in. Telegram slows downloads of accounts without Premium when it decides they download a lot; these waits appear as **Telegram non-Premium download limit … waiting N seconds**. Only Telegram Premium removes this limit.
+- **Download pass: N archives to download in this chat …** at the start of every pass. When it is small, the chat has little left and more speed is not possible: everything posted so far is downloaded.
+- **Downloaded <name> (size) in <time>, <speed>; file DC …; waits …, connection retries …** for every finished file.
+- **Download statistics, last 10 min …** every ten minutes: finished files and bytes, average speed, how many transfers were active on average and how many of them were only waiting, and every Telegram wait, retry and reconnection.
+- **Download pass: N downloaded, M failed in …** and **Archive checks after the last download took …** at the end of a pass (Hunt all moves to the next chat only after these checks).
+
+To report a problem, send the `activity-*.log` files of the slow days and of a good day from `%LOCALAPPDATA%\TelegramZipDesktop\logs`.
 
 ## 12. Known limits
 

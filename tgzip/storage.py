@@ -189,6 +189,8 @@ def resume_offset(path, expected):
 class Store:
     def __init__(self, path):
         self.progress_pending = {}
+        # Totals per chat, valid while this connection has made no further changes.
+        self.summary_cache = {}
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
@@ -400,6 +402,21 @@ class Store:
             "SELECT * FROM jobs WHERE account=? AND chat=? AND verification='quarantining'", (account, chat))]
 
     def summary(self, account, chat):
+        # The full-chat aggregate grows with the history and runs on the worker
+        # loop several times a second during downloads. Reuse it until any row
+        # changes; total_changes also counts writes made directly on self.db.
+        version = self.db.total_changes
+        cached = self.summary_cache.get((account, chat))
+        if cached is None or cached[0] != version:
+            cached = (version, self.summary_totals(account, chat))
+            self.summary_cache[(account, chat)] = cached
+        result = dict(cached[1])
+        result['received'] += sum(min(done, size) - min(saved, size)
+                                  for (a, c, _), (saved, size, done) in self.progress_pending.items()
+                                  if (a, c) == (account, chat))
+        return result
+
+    def summary_totals(self, account, chat):
         row = self.db.execute('''SELECT COUNT(*) total, COALESCE(SUM(size),0) bytes,
             COALESCE(SUM(MIN(done,size)),0) received,
             COALESCE(SUM(state='done'),0) complete,
@@ -410,11 +427,7 @@ class Store:
             COALESCE(SUM(state='done' AND verification='pending'),0) unchecked,
             COALESCE(SUM(verification='error'),0) check_failed
             FROM jobs WHERE account=? AND chat=?''', (account, chat)).fetchone()
-        result = dict(row)
-        result['received'] += sum(min(done, size) - min(saved, size)
-                                  for (a, c, _), (saved, size, done) in self.progress_pending.items()
-                                  if (a, c) == (account, chat))
-        return result
+        return dict(row)
 
     def close(self):
         try:
