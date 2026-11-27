@@ -10,7 +10,7 @@ from telethon import errors
 from telethon.tl import functions, types
 
 from tgzip.engine import Engine
-from tgzip.fast_download import SenderPool, PartStream, parts_per_file
+from tgzip.fast_download import SenderPool, PartStream, AdaptiveLimit, parts_per_file
 from tgzip.storage import CHUNK
 from tgzip.transfer import download
 
@@ -222,8 +222,98 @@ class PartStreamTests(unittest.IsolatedAsyncioTestCase):
         await stream.close()
 
     def test_parts_per_file_share_the_budget(self):
-        self.assertEqual([parts_per_file(n) for n in (1, 5, 10, 20)], [8, 8, 4, 2])
+        self.assertEqual([parts_per_file(n, budget=40) for n in (1, 5, 10, 20)], [8, 8, 4, 2])
+        self.assertEqual([parts_per_file(n, budget=4) for n in (1, 20)], [4, 1])
         self.assertEqual(parts_per_file(1, limited=True), 1)
+
+
+
+class AdaptiveLimitTests(unittest.IsolatedAsyncioTestCase):
+    async def test_waits_halve_once_and_calm_periods_grow_the_limit(self):
+        now = [0.0]
+        changes = []
+        limit = AdaptiveLimit(start=16, low=4, high=20, clock=lambda: now[0],
+                              report=lambda old, new, reason: changes.append((old, new)))
+        limit.flood(30)
+        # Requests that fail during the same wait do not halve it again.
+        limit.flood(29)
+        limit.flood(28)
+        self.assertEqual(limit.limit, 8)
+        for _ in range(20):
+            await limit.success()
+        self.assertEqual(limit.limit, 8)
+        now[0] = 31
+        for _ in range(8):
+            await limit.success()
+        self.assertEqual(limit.limit, 10)
+        for _ in range(100):
+            await limit.success()
+        self.assertEqual(limit.limit, 20)
+        limit.stall()
+        self.assertEqual(limit.limit, 15)
+        for _ in range(5):
+            limit.flood(1)
+            now[0] += 2
+        self.assertEqual(limit.limit, 4)
+        self.assertEqual(changes[:2], [(16, 8), (8, 10)])
+
+    async def test_acquire_waits_for_a_free_slot(self):
+        limit = AdaptiveLimit(start=2, low=1, high=4)
+        await limit.acquire()
+        await limit.acquire()
+        third = asyncio.ensure_future(limit.acquire())
+        await asyncio.sleep(0)
+        self.assertFalse(third.done())
+        await limit.release()
+        await asyncio.wait_for(third, 1)
+        self.assertEqual(limit.active, 2)
+
+
+class PartRetryTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        FakeSender.created = []
+        for target, value in (('tgzip.fast_download.MTProtoSender', FakeSender), ('tgzip.fast_download.PART_TIMEOUT', .05)):
+            patcher = patch(target, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    async def test_stalled_part_is_requested_again_over_the_next_connection(self):
+        client = FakeClient(b'p' * CHUNK)
+        calls = []
+        original = client._call
+        async def stall_first(sender, request):
+            calls.append(sender)
+            if len(calls) == 1:
+                await asyncio.sleep(10)
+            return await original(sender, request)
+        client._call = stall_first
+        pool = SenderPool(client)
+        self.assertEqual(await pool.part(2, None, 0), b'p' * CHUNK)
+        self.assertIsNot(calls[0], calls[1])
+        self.assertEqual((pool.stalls, pool.limit.limit, pool.limit.active), (1, 12, 0))
+
+    async def test_parts_that_keep_stalling_raise_a_timeout(self):
+        client = FakeClient()
+        async def never(sender, request):
+            await asyncio.sleep(10)
+        client._call = never
+        pool = SenderPool(client)
+        with self.assertRaises(asyncio.TimeoutError):
+            await pool.part(2, None, 0)
+        self.assertEqual((pool.stalls, pool.limit.active), (3, 0))
+
+    async def test_telegram_wait_lowers_the_limit_and_reaches_the_engine(self):
+        client = FakeClient()
+        async def wait(sender, request):
+            raise errors.FloodWaitError(request=request, capture=40)
+        client._call = wait
+        reports = []
+        pool = SenderPool(client, report=lambda *args: reports.append(args))
+        with self.assertRaises(errors.FloodWaitError):
+            await pool.part(2, None, 0)
+        self.assertEqual(pool.limit.limit, 8)
+        self.assertEqual(reports, [(16, 8, 'Telegram asked to wait 40 s')])
+        self.assertEqual(pool.limit.active, 0)
 
 
 class TransferWithPartsTests(unittest.IsolatedAsyncioTestCase):
@@ -263,6 +353,8 @@ class EnginePoolTests(unittest.IsolatedAsyncioTestCase):
                 budgets = []
                 class Pool:
                     size = 4
+                    limit = SimpleNamespace(limit=40, high=48)
+                    stalls = 0
                     def open(self, message, offset, size, parts):
                         budgets.append(parts())
                         engine.limiter.set_limit(1)

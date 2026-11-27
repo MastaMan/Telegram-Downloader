@@ -299,6 +299,10 @@ Activity and the daily log files report what limits downloading:
 - **Download statistics, last 10 min …** every ten minutes: finished files and bytes, average speed, how many transfers were active on average and how many of them were only waiting, and every Telegram wait, retry and reconnection.
 - **Download pass: N downloaded, M failed in …** and **Archive checks after the last download took …** at the end of a pass (Hunt all moves to the next chat only after these checks).
 
+The **Activity** window colours each line by kind: green downloaded files, amber Telegram waits and changes of **Parts downloading at once**, violet network retries and reconnections, red errors, blue statistics, teal archive checks. The chips above the log show how many lines of each kind there are today and filter the view; **All** shows everything. **Copy** copies the lines shown (with the current filter) to the clipboard, **Open log file** opens today's file, and **Open folder** opens the `logs` folder. Today's lines from earlier sessions are shown too.
+
+Downloads adapt to Telegram by themselves. When Telegram asks the app to wait, Activity shows **Parts downloading at once: 16 → 8 (Telegram asked to wait … s)**; the number grows again while Telegram does not object, and the ten-minute statistics end with the current value and how many stalled parts were requested again.
+
 To report a problem, send the `activity-*.log` files of the slow days and of a good day from `%LOCALAPPDATA%\TelegramZipDesktop\logs`.
 
 ## 12. Known limits

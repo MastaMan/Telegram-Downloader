@@ -468,10 +468,23 @@ class Engine:
         if pool is not None:
             await pool.close()
 
+    def parts_limit_changed(self, old, new, reason):
+        # Every decrease is logged; growth at every eighth part and at the ceiling.
+        if new < old or new % 8 == 0 or (self.pool is not None and new == self.pool.limit.high):
+            self.emit('log', f'Parts downloading at once: {old} → {new} ({reason}).')
+
+    def pool_status(self):
+        pool = self.pool
+        if pool is None:
+            return ''
+        status = f' Parts at once now {pool.limit.limit}; stalled parts repeated {pool.stalls}.'
+        pool.stalls = 0
+        return status
+
     def open_parts(self, message, offset, size):
         # Read-ahead is shared by the active files; a speed limit turns it off.
         return self.pool.open(message, offset, size,
-                              lambda: parts_per_file(len(self.transfers), bool(self.limiter.rate)))
+                              lambda: parts_per_file(len(self.transfers), bool(self.limiter.rate), self.pool.limit.limit))
 
     def persist_session(self):
         if self.client and self.client.session.auth_key:
@@ -628,7 +641,7 @@ class Engine:
                         break
             self.persist_session()
             me = await self.client.get_me()
-            self.pool = SenderPool(self.client)
+            self.pool = SenderPool(self.client, report=self.parts_limit_changed)
             self.account = me.id
             self.emit('account', {'name': ' '.join(filter(None, [me.first_name, me.last_name])), 'id': me.id})
             self.emit('log', 'Telegram account: Premium.' if getattr(me, 'premium', False) else
@@ -1138,7 +1151,7 @@ class Engine:
                 self.stats.sample(len(self.transfers), len(self.waiting & self.transfers.keys()),
                                   parallel_downloads(self.settings.get('parallel_downloads')))
                 if report := self.stats.report():
-                    self.emit('log', report)
+                    self.emit('log', report + self.pool_status())
                 self.emit_transfers()
                 if self.queue_dirty:
                     self.snapshot()
@@ -1153,7 +1166,7 @@ class Engine:
             self.store.flush_progress()
             self.emit_transfers()
             if report := self.stats.report(final=True):
-                self.emit('log', report)
+                self.emit('log', report + self.pool_status())
             self.emit('log', self.stats.pass_summary())
 
     def prepare_filename(self, job, message, filenames):

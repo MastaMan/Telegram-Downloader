@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
 from .security import validate_keys
 from .storage import parallel_downloads, speed_limit, SPEED_LIMITS, QUEUE_PAGE_SIZE, DEFAULT_NAME_FILTER
 from . import __version__
+from .activity_view import ActivityDialog
 
 STYLE = '''
 QWidget { background: #0d1422; color: #eaf0fa; font-family: "Segoe UI", "Inter", sans-serif; font-size: 12px; }
@@ -858,16 +859,12 @@ class Window(QMainWindow):
         queue.addLayout(paging)
         self.update_pager()
         content.addWidget(queue_card, 1)
-        self.activity = QPlainTextEdit()
-        self.activity.setReadOnly(True)
-        self.activity.setMaximumBlockCount(500)
-        self.activity_dialog = QDialog(self)
-        self.activity_dialog.setWindowTitle('Activity')
-        self.activity_dialog.resize(480, 280)
-        activity_layout = QVBoxLayout(self.activity_dialog)
-        activity_layout.addWidget(self.activity)
+        # Colour-coded log with filters, Copy, and today's earlier lines from the daily log file.
+        data_dir = getattr(self.bridge, 'data_dir', None)
+        log_folder = Path(data_dir) / 'logs' if data_dir else None
+        self.activity_dialog = ActivityDialog(self, log_folder)
+        self.activity = self.activity_dialog.view
         self.activity_dialog.finished.connect(lambda: self.activity_toggle.setChecked(False))
-        self.activity.setPlaceholderText('Connection, scan, and download updates will appear here.')
         body.addLayout(content, 1)
         page.addLayout(body, 1)
         self.footer = ElidedLabel('Ready', 'muted')
@@ -1001,7 +998,7 @@ class Window(QMainWindow):
             self.bridge.send(command, **kwargs)
 
     def log(self, text):
-        self.activity.appendPlainText(time.strftime('%H:%M:%S') + '  ' + str(text))
+        self.activity_dialog.add(time.strftime('%H:%M:%S'), str(text))
 
     def show_settings(self):
         dialog = SettingsDialog(self)
@@ -1668,5 +1665,18 @@ class Window(QMainWindow):
         self.log('Last selected chat restored: Design Resources.')
         self.log('Checking Architectural materials pack.zip in the background. Downloads continue.')
         self.log('Downloading 4 archives in parallel. Partial files are saved automatically.')
+        for line in ('Telegram account: Premium.',
+                     'Download pass: 1,240 archives to download in this chat, up to 20 at a time, speed limit Unlimited, '
+                     '4 connections per Telegram data centre.',
+                     'Telegram rate limit for GetFile: waiting 38 seconds. Stop remains available.',
+                     'Parts downloading at once: 16 → 8 (Telegram asked to wait 38 s).',
+                     'Downloaded Studio textures — collection 01.zip (428.0 MB) in 1 min 6 s, 6.5 MB/s; file DC 4; '
+                     'waits 38 s, connection retries 0.',
+                     'Connection retry 1/5 (TimeoutError). Partial file saved.',
+                     'File #8812: Telegram did not respond in time (network timeout). Partial files are kept; Start retries.',
+                     'Download statistics, last 10 min 0 s: 14 finished (5.2 GB), 0 failed; received 5.3 GB, 8.9 MB/s on '
+                     'average; 17.3 transfers active on average with limit 20, of them 6.1 waiting for Telegram or the network.',
+                     'Studio textures — collection 01.zip: Archive intact: every file passed the WinRAR CRC test.'):
+            self.log(line)
         self.badge.setText('PREVIEW · SAMPLE DATA')
         self.footer.setText('Preview mode · Interface demonstration only · No real download is running')

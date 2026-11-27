@@ -76,6 +76,8 @@ async def download(client, message, job, gate, progress, *, limiter=None, open_s
             return
         raise TransferError('Destination already exists with different or invalid contents. Move it away and retry.')
     offset = resume_offset(part, expected)
+    # Pooled parts retry stalled requests themselves and may wait for a free slot.
+    read_timeout = 60 if open_stream is None else 120
     stream = None
     with open(part, 'r+b' if part.exists() else 'x+b') as f:
         f.truncate(offset)
@@ -101,7 +103,7 @@ async def download(client, message, job, gate, progress, *, limiter=None, open_s
                         if limiter is not None:
                             await limiter.acquire(min(CHUNK, expected - offset), gate)
                         # Cancellation interrupts stalled network reads as well as pauses.
-                        chunk = await asyncio.wait_for(iterator.__anext__(), timeout=60)
+                        chunk = await asyncio.wait_for(iterator.__anext__(), timeout=read_timeout)
                     except StopAsyncIteration:
                         break
                     # A pause received during a request holds this chunk in memory.
