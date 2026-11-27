@@ -52,7 +52,9 @@ class DownloadLimiter:
                         pass
 
 
-async def download(client, message, job, gate, progress, *, limiter=None):
+async def download(client, message, job, gate, progress, *, limiter=None, open_stream=None):
+    """Stream one archive into its .part file. open_stream(message, offset, size) may replace
+    Telethon's iter_download with any async iterator of 512 KB parts that has close()."""
     target = Path(job['path'])
     part = Path(job.get('partial_path') or target.with_name(target.name + '.part'))
     if len((target.name + '.part').encode('utf-16-le')) // 2 > 255:
@@ -83,7 +85,10 @@ async def download(client, message, job, gate, progress, *, limiter=None):
         window_time, window_bytes = last_time, 0
         try:
             if offset < expected:
-                stream = client.iter_download(message.media, offset=offset, request_size=CHUNK, chunk_size=CHUNK)
+                if open_stream is not None:
+                    stream = open_stream(message, offset, expected)
+                else:
+                    stream = client.iter_download(message.media, offset=offset, request_size=CHUNK, chunk_size=CHUNK)
                 iterator = stream.__aiter__()
                 while offset < expected:
                     if not gate.is_set():

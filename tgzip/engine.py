@@ -21,6 +21,7 @@ from .filename_restore import legacy_source, fingerprint, rename_completed, rest
 from .queue_backup import backup_before_update, backup_queue, copy_queue, daily_backup
 from .legacy_import import adopt, find_old_files, remove_empty_old_folders
 from .connection import reset_closed_file_connections
+from .fast_download import SenderPool, parts_per_file
 from .diagnostics import ActivityLog, DownloadStats, size_text, duration_text
 from updater import UpdateError, UpdateCancelled, prepare_update, load_plan
 
@@ -115,6 +116,8 @@ class Engine:
         # The startup daily backup runs beside operations and is awaited on close.
         self.backup_task = None
         self.client = None
+        # Extra download connections of the signed-in client (None in tests and while signed out).
+        self.pool = None
         self.account = None
         self.chat = None
         self.dialogs = {}
@@ -289,6 +292,7 @@ class Engine:
                 api_id, api_hash = validate_keys(args['api_id'], args['api_hash'])
                 imported = import_legacy_session(args['legacy']) if args.get('legacy') else None
                 await self.cancel()
+                await self.close_pool()
                 if self.client:
                     self.persist_session()
                     await self.client.disconnect()
@@ -429,6 +433,7 @@ class Engine:
                 await self.cancel()
             elif command == 'logout':
                 await self.cancel()
+                await self.close_pool()
                 if self.client:
                     await asyncio.wait_for(self.client.log_out(), 20)
                 self.client = None
@@ -446,6 +451,7 @@ class Engine:
                     # Never cut a backup off halfway; the copy takes seconds.
                     await asyncio.gather(self.backup_task, return_exceptions=True)
                 try:
+                    await asyncio.wait_for(self.close_pool(), 15)
                     if self.client:
                         self.persist_session()
                         await asyncio.wait_for(self.client.disconnect(), 15)
@@ -456,6 +462,16 @@ class Engine:
                         self.store.close()
                     finally:
                         asyncio.get_running_loop().call_soon(asyncio.get_running_loop().stop)
+
+    async def close_pool(self):
+        pool, self.pool = self.pool, None
+        if pool is not None:
+            await pool.close()
+
+    def open_parts(self, message, offset, size):
+        # Read-ahead is shared by the active files; a speed limit turns it off.
+        return self.pool.open(message, offset, size,
+                              lambda: parts_per_file(len(self.transfers), bool(self.limiter.rate)))
 
     def persist_session(self):
         if self.client and self.client.session.auth_key:
@@ -569,6 +585,7 @@ class Engine:
         if not self.secrets.get('api_id'):
             self.emit('configured', False)
             return
+        await self.close_pool()
         if self.client:
             await self.client.disconnect()
         self.account, self.chat, self.dialogs = None, None, {}
@@ -611,6 +628,7 @@ class Engine:
                         break
             self.persist_session()
             me = await self.client.get_me()
+            self.pool = SenderPool(self.client)
             self.account = me.id
             self.emit('account', {'name': ' '.join(filter(None, [me.first_name, me.last_name])), 'id': me.id})
             self.emit('log', 'Telegram account: Premium.' if getattr(me, 'premium', False) else
@@ -1054,7 +1072,8 @@ class Engine:
         waiting = summary['total'] - summary['complete'] - summary['skipped']
         self.emit('log', f"Download pass: {waiting:,} archives to download in this chat, up to "
                          f"{parallel_downloads(self.settings.get('parallel_downloads'))} at a time, speed limit "
-                         f"{f'{limit:g} MB/s' if limit else 'Unlimited'}.")
+                         f"{f'{limit:g} MB/s' if limit else 'Unlimited'}"
+                         + (f', {self.pool.size} connections per Telegram data centre.' if self.pool else '.'))
 
         active = 0
         failed = False
@@ -1218,6 +1237,7 @@ class Engine:
             message = None
             while True:
                 try:
+                    faster = {}
                     await self.gate.wait()
                     if message is None:
                         # A fresh message refreshes expired file references after errors.
@@ -1228,7 +1248,9 @@ class Engine:
                             raise TransferError('The attachment changed since scanning. The old partial file was preserved.')
                         self.prepare_filename(job, message, filenames)
                         self.transfers[after].update(name=job['name'], path=job['path'])
-                    await download(self.client, message, job, self.gate, progress, limiter=self.limiter)
+                    # Signed in: several connections and parts in flight; otherwise Telethon's iter_download.
+                    faster = {'open_stream': self.open_parts} if self.pool is not None else {}
+                    await download(self.client, message, job, self.gate, progress, limiter=self.limiter, **faster)
                     break
                 except FLOOD_WAITS as exc:
                     # Honoring a requested wait never consumes a connection retry,
@@ -1255,6 +1277,17 @@ class Engine:
                     self.stats.retries += 1
                     self.emit('log', f'Connection retry {retries}/{FILE_RETRIES} ({type(exc).__name__}). Partial file saved.')
                     await pause(2 ** retries)
+                except TransferError:
+                    raise
+                except Exception as exc:
+                    if not faster or self.pool is None:
+                        raise
+                    # The extra connections could not be used with this account or
+                    # Telethon version: continue every file over Telethon's own connection.
+                    pool, self.pool = self.pool, None
+                    self.emit('log', f'Faster download connections failed ({type(exc).__name__}). '
+                                     'Downloads continue over the standard connection.')
+                    await pool.close()
             self.store.update(account, chat, after, done=job['size'], state='done', error='',
                               verification='pending', verification_error='')
             downloaded = True
