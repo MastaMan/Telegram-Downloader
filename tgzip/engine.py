@@ -43,6 +43,7 @@ STUCK_AFTER = 60
 # When this many files in a row are set aside with no data arriving for any file,
 # the waits concern the whole account: files wait in their slots instead.
 STUCK_IN_A_ROW = 8
+STUCK_ERROR = 'Telegram kept asking to wait for this file'
 
 
 def network_delay(failures):
@@ -1104,6 +1105,21 @@ class Engine:
         active = 0
         failed = False
         finished = asyncio.Event()
+        # Files set aside in an earlier pass are tried after all the others, so a
+        # few of them at the head of the queue cannot take every slot again.
+        set_aside = []
+
+        def next_job():
+            nonlocal after
+            while True:
+                job = self.store.next_job(account, chat, after)
+                if job is None:
+                    return set_aside.pop(0) if set_aside else None
+                after = job['message']
+                if job['state'] == 'error' and job['error'].startswith(STUCK_ERROR):
+                    set_aside.append(job)
+                    continue
+                return job
 
         async def transfer(job):
             nonlocal active, failed
@@ -1118,7 +1134,7 @@ class Engine:
                 self.download_wake.set()
 
         async def workers():
-            nonlocal after, active
+            nonlocal active
             exhausted = False
             # Only claimed files own tasks, bounded by the maximum live limit of 20.
             # Lowering the limit drains existing transfers without canceling them.
@@ -1131,20 +1147,19 @@ class Engine:
                     if self.gate.is_set() and not self.finish_requested and not exhausted:
                         while active < limit:
                             # Selection, cursor advance and slot reservation never yield.
-                            job = self.store.next_job(account, chat, after)
+                            job = next_job()
                             if job is None:
                                 exhausted = True
                                 break
-                            after = job['message']
                             reason = self.rules.reason(job)
                             if reason:
                                 # Rules changed or a duplicate was claimed during this pass.
-                                self.store.update(account, chat, after, state='skipped', error=reason)
+                                self.store.update(account, chat, job['message'], state='skipped', error=reason)
                                 self.queue_dirty = True
                                 continue
                             self.rules.claim(job)
                             active += 1
-                            tasks.create_task(transfer(job), name=f'Download {after}')
+                            tasks.create_task(transfer(job), name=f"Download {job['message']}")
                     if active == 0 and (exhausted or self.finish_requested):
                         break
                     await self.download_wake.wait()
@@ -1296,7 +1311,7 @@ class Engine:
                         if self.set_aside_run < STUCK_IN_A_ROW:
                             self.set_aside_run += 1
                             raise TransferError(
-                                f'Telegram kept asking to wait for this file ({stuck_waits} waits, no data for '
+                                f'{STUCK_ERROR} ({stuck_waits} waits, no data for '
                                 f'{duration_text(silent)}). Set aside so other files continue; partial data is '
                                 'kept and Start retries it.')
                         if not self.stuck_noted:

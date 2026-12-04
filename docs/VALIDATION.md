@@ -1,5 +1,13 @@
 # Validation and release limits
 
+## Patch release 1.0.17: files set aside earlier wait for the rest of the queue — 4 December 2026
+
+The fix written on the owner's Windows PC (sent as files) was compared with 1.0.16. Its useful extra part is adopted: files set aside as **Telegram kept asking to wait for this file** are claimed in the next pass only after every other unfinished file, so a few of them at the head of the queue cannot fill every slot at the start of each pass. Its other parts are covered by 1.0.16 (which also forgets Telethon's remembered GetFile wait and never sets the whole queue aside); its `Start.bat` predated the 1.0.9 launcher fix and was not used.
+
+Python **3.12** on macOS: **284 tests**, 274 passed and ten skipped (Windows DPAPI and nine launcher tests that need PowerShell). A new engine test claims a file set aside earlier after the two others and completes all three. Compilation, the environment probe and whitespace checks passed; the documentation preview was refreshed to v1.0.17.
+
+Real Windows and a live Telegram account were not exercised.
+
 ## Patch release 1.0.16: files Telegram only answers with waits no longer stop downloads, and updates replace local edits — 4 December 2026
 
 On the owner's Windows PC nothing downloaded for two days. Claude on that machine found that Telegram answered four particular files only with 3–9 second FLOOD_WAITs, even for 4 KB and after minutes of silence, while other files of the same channel arrived at once; with four parallel downloads those files held every slot and waited forever. Telethon 1.45 also remembers a wait per request type (`_flood_waited_requests`), so with `flood_sleep_threshold=0` each of their waits made every other file's `upload.getFile` fail locally, without reaching Telegram. The remembered GetFile wait is now forgotten after each wait (pool and engine), and a file with five waits and a minute without data is marked failed with the reason **Telegram kept asking to wait for this file**, keeps its partial data and is retried by Start. After eight such files in a row with no data for any file, files wait in their slots instead and Activity says so once.

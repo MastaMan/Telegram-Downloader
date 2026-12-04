@@ -9,7 +9,7 @@ from unittest.mock import patch
 from telethon import errors
 from telethon.tl.functions.upload import GetFileRequest
 from telethon.tl.types import InputMessagesFilterDocument
-from tgzip.engine import Engine, error_text
+from tgzip.engine import Engine, error_text, STUCK_ERROR
 
 
 class MemoryVault:
@@ -396,6 +396,20 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Telegram kept asking to wait for this file (5 waits', states[1][1])
         self.assertIn('Start retries it', states[1][1])
         self.assertFalse([value for name, value in self.events if name == 'error'])
+
+    async def test_files_set_aside_earlier_are_tried_after_the_rest_of_the_queue(self):
+        self.queue_files(3)
+        self.engine.settings['parallel_downloads'] = 1
+        self.engine.store.update(123, -100, 1, state='error', error=f'{STUCK_ERROR} (5 waits, no data for 1 min).')
+        attempts = []
+        async def transfer(client, message, job, gate, progress, *, limiter=None):
+            attempts.append(job['message'])
+            progress(0, 0)
+            progress(job['size'], 0)
+        with patch.object(self.engine, 'checker', return_value=None), patch('tgzip.engine.download', transfer):
+            await self.engine.download_queue()
+        self.assertEqual(attempts, [2, 3, 1])
+        self.assertEqual([(job['state'], job['error']) for job in self.engine.store.jobs(123, -100)], [('done', '')] * 3)
 
     async def test_waits_for_every_file_never_set_the_whole_queue_aside(self):
         self.queue_files(4)
