@@ -30,7 +30,7 @@ Discussing the word "release", asking what a push does, or asking to write these
 | Release identity | The app version paired with the full Git commit SHA published on remote `main` |
 | Update discovery | `updater.py` queries the public GitHub `commits/main` endpoint |
 | ZIP installation | Downloads the source archive pinned to that SHA, validates it, and replaces managed files |
-| Git installation | Requires a clean `main` checkout and a fast-forward update |
+| Git installation | Moves the checkout to the published `main` commit, replacing local source edits and commits |
 | User action | Click **Check updates** while the application is idle; installation closes and restarts the application |
 | New installation | Extract the repository ZIP and launch `Start.bat` |
 | Windows CI | Manual **Windows validation** workflow only |

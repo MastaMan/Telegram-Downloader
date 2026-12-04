@@ -30,6 +30,16 @@ PART_ATTEMPTS = 3
 FLOOD_WAITS = (errors.FloodWaitError, errors.FloodPremiumWaitError)
 
 
+def forget_file_wait(client):
+    """Telethon remembers a wait per request type, not per file. Telegram may keep
+    answering one file with short waits while it sends every other file at once;
+    the remembered wait would then fail every other file's parts at once, without
+    asking Telegram. Each file asks for itself and gets its own answer."""
+    waits = getattr(client, '_flood_waited_requests', None)
+    if isinstance(waits, dict):
+        waits.pop(functions.upload.GetFileRequest.CONSTRUCTOR_ID, None)
+
+
 def parts_per_file(active, limited=False, budget=PARTS_START):
     """Read-ahead of one file: its share of the in-flight budget; a speed limit disables it."""
     if limited:
@@ -156,6 +166,7 @@ class SenderPool:
                 result = await asyncio.wait_for(self.client._call(
                     sender, functions.upload.GetFileRequest(location, offset, limit)), PART_TIMEOUT)
             except FLOOD_WAITS as exc:
+                forget_file_wait(self.client)
                 self.limit.flood(exc.seconds)
                 raise
             except asyncio.TimeoutError:

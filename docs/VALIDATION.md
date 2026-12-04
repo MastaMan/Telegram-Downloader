@@ -1,5 +1,15 @@
 # Validation and release limits
 
+## Patch release 1.0.16: files Telegram only answers with waits no longer stop downloads, and updates replace local edits — 4 December 2026
+
+On the owner's Windows PC nothing downloaded for two days. Claude on that machine found that Telegram answered four particular files only with 3–9 second FLOOD_WAITs, even for 4 KB and after minutes of silence, while other files of the same channel arrived at once; with four parallel downloads those files held every slot and waited forever. Telethon 1.45 also remembers a wait per request type (`_flood_waited_requests`), so with `flood_sleep_threshold=0` each of their waits made every other file's `upload.getFile` fail locally, without reaching Telegram. The remembered GetFile wait is now forgotten after each wait (pool and engine), and a file with five waits and a minute without data is marked failed with the reason **Telegram kept asking to wait for this file**, keeps its partial data and is retried by Start. After eight such files in a row with no data for any file, files wait in their slots instead and Activity says so once.
+
+Check updates on a Git checkout no longer refuses edited source files, local commits or another branch: it moves `main` to the published commit with `checkout --force -B main` and `reset --hard`, keeping untracked and ignored files. The PC above still runs the old updater, so its local edits must be removed once by hand (commands in the user guide).
+
+Python **3.12** on macOS: **283 tests**, 273 passed and ten skipped (Windows DPAPI and nine launcher tests that need PowerShell). New tests: a real Telethon client fails a GetFile request locally after another file's wait and sends it after the wait is forgotten; a file answered only with waits gives its slot back while the others finish; waits for every file never set the whole queue aside; a real temporary Git checkout with an edit, a local commit, a staged file and another branch is moved to the published commit while an untracked download and settings stay. Compilation, the environment probe and whitespace checks passed. The documentation preview was refreshed to v1.0.16.
+
+Real Windows, the real updater on that PC and a live Telegram account were not exercised.
+
 ## Patch release 1.0.15: Log button in the header — 27 November 2026
 
 The owner expected the log button beside **Check updates**. The Activity toggle moved from the queue header to the application header as **Log** (teal tool role, highlighted while the window is open); the queue header no longer has its own Activity button. The real render was shown to the owner at 1150×640 and 500×340 before publication.

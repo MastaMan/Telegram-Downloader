@@ -40,7 +40,7 @@ def line_kind(text):
     if text.startswith('Downloaded '):
         return 'download'
     if ('Telegram rate limit' in text or 'download limit' in text or 'requested a ' in text
-            or text.startswith('Parts downloading at once')):
+            or text.startswith('Parts downloading at once') or 'asking every file to wait' in text):
         return 'wait'
     if (text.startswith(('Connection retry', 'Reconnect', 'Telegram connection lost', 'Telegram is still unreachable'))
             or 'network problem' in text or 'file connection' in text):

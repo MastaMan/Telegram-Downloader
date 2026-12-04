@@ -168,13 +168,6 @@ def run_git(root, args, cancel=None, *, allow_failure=False):
     return process.returncode, out.decode('utf-8', errors='replace').strip()
 
 
-def clean_git(root, cancel=None):
-    if run_git(root, ['branch', '--show-current'], cancel)[1] != 'main':
-        raise UpdateError('Automatic Git updates require the main branch.')
-    if run_git(root, ['status', '--porcelain', '--untracked-files=no'], cancel)[1]:
-        raise UpdateError('Local source changes were found. Commit or preserve them before updating; nothing was overwritten.')
-
-
 def unpack(archive, destination, cancel):
     files, folded, roots, total = {}, set(), set(), 0
     with zipfile.ZipFile(archive) as package:
@@ -235,11 +228,11 @@ def prepare_update(root, report, cancel):
             previous = run_git(root, ['rev-parse', 'HEAD'], cancel)[1]
             if previous == sha:
                 return None
-            clean_git(root, cancel)
             report('Downloading the new version…')
             run_git(root, ['fetch', '--no-tags', GIT_URL, sha], cancel)
-            if run_git(root, ['merge-base', '--is-ancestor', previous, sha], cancel, allow_failure=True)[0]:
-                raise UpdateError('Local Git history differs from GitHub main. Update this checkout manually; nothing was overwritten.')
+            # Local commits on top of the published version: there is nothing newer.
+            if run_git(root, ['merge-base', '--is-ancestor', sha, previous], cancel, allow_failure=True)[0] == 0:
+                return None
             plan = {'mode': 'git', 'previous': previous}
         else:
             previous = {}
@@ -308,10 +301,13 @@ def rollback(root, stage):
 def install(plan_path):
     root, stage, plan = load_plan(plan_path)
     if plan['mode'] == 'git':
-        clean_git(root)
         if run_git(root, ['rev-parse', 'HEAD'])[1] != plan['previous']:
             raise UpdateError('The checkout changed while downloading the update. Check updates again.')
-        run_git(root, ['merge', '--ff-only', plan['sha']])
+        # The published version replaces local source edits, local commits and other
+        # branches, as a ZIP update replaces files. Untracked and ignored files, such
+        # as downloads, settings and the queue, are never touched.
+        run_git(root, ['checkout', '--force', '-B', 'main', plan['sha']])
+        run_git(root, ['reset', '--hard', plan['sha']])
         return
     files, removed = plan['files'], plan['removed']
     for name, checksum in files.items():

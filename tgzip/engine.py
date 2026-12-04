@@ -21,7 +21,7 @@ from .filename_restore import legacy_source, fingerprint, rename_completed, rest
 from .queue_backup import backup_before_update, backup_queue, copy_queue, daily_backup
 from .legacy_import import adopt, find_old_files, remove_empty_old_folders
 from .connection import reset_closed_file_connections
-from .fast_download import SenderPool, parts_per_file
+from .fast_download import SenderPool, forget_file_wait, parts_per_file
 from .diagnostics import ActivityLog, DownloadStats, size_text, duration_text
 from updater import UpdateError, UpdateCancelled, prepare_update, load_plan
 
@@ -35,6 +35,14 @@ FILE_RETRIES = 5
 # A repeated Telegram wait of the same kind is logged once per minute;
 # the download statistics count every one.
 WAIT_LOG_INTERVAL = 60
+# Telegram may answer one particular file with nothing but short waits while it
+# sends the others at once. After this many waits and this long without data,
+# such a file gives its slot back; it keeps its partial data and Start retries it.
+STUCK_WAITS = 5
+STUCK_AFTER = 60
+# When this many files in a row are set aside with no data arriving for any file,
+# the waits concern the whole account: files wait in their slots instead.
+STUCK_IN_A_ROW = 8
 
 
 def network_delay(failures):
@@ -142,6 +150,9 @@ class Engine:
         # Transfers sleeping for a Telegram wait, a retry delay or a reconnection.
         self.waiting = set()
         self.wait_logged = {}
+        # Files set aside in a row while no file received data (see STUCK_IN_A_ROW).
+        self.set_aside_run = 0
+        self.stuck_noted = False
         # Global skip rules of the running download pass; None while idle.
         self.rules = None
 
@@ -1080,6 +1091,8 @@ class Engine:
         self.snapshot()
         self.stats = DownloadStats()
         self.waiting.clear()
+        self.set_aside_run = 0
+        self.stuck_noted = False
         limit = speed_limit(self.settings.get('speed_limit'))
         summary = self.store.summary(account, chat)
         waiting = summary['total'] - summary['complete'] - summary['skipped']
@@ -1218,13 +1231,18 @@ class Engine:
         started = time.monotonic()
         first_offset = None
         waited = 0.0
+        # Telegram waits for this file since it last sent data for it.
+        stuck_waits = 0
+        last_data = time.monotonic()
         def progress(done, speed):
-            nonlocal first_offset
+            nonlocal first_offset, stuck_waits, last_data
             if first_offset is None:
                 # The resume offset: bytes from an earlier attempt are not counted.
                 first_offset = done
-            else:
-                self.stats.received += max(0, done - self.transfers[after]['done'])
+            elif done > self.transfers[after]['done']:
+                self.stats.received += done - self.transfers[after]['done']
+                stuck_waits, last_data = 0, time.monotonic()
+                self.set_aside_run = 0
             self.store.stage_progress(account, chat, job['message'], done)
             if done == job['size']:
                 # Durable evidence before final rename lets a restart recover
@@ -1270,6 +1288,21 @@ class Engine:
                     # so many parallel files cannot fail on short rate limits. The
                     # message stays valid, so resuming asks Telegram for nothing extra.
                     self.note_wait(exc)
+                    # The wait concerns this file; other files ask Telegram for themselves.
+                    forget_file_wait(self.client)
+                    stuck_waits += 1
+                    silent = time.monotonic() - last_data
+                    if stuck_waits >= STUCK_WAITS and silent >= STUCK_AFTER:
+                        if self.set_aside_run < STUCK_IN_A_ROW:
+                            self.set_aside_run += 1
+                            raise TransferError(
+                                f'Telegram kept asking to wait for this file ({stuck_waits} waits, no data for '
+                                f'{duration_text(silent)}). Set aside so other files continue; partial data is '
+                                'kept and Start retries it.')
+                        if not self.stuck_noted:
+                            self.stuck_noted = True
+                            self.emit('log', 'Telegram is asking every file to wait. Files wait in their '
+                                             'download slots instead of being set aside.')
                     await pause(max(exc.seconds, 1))
                 except (OSError, errors.ServerError, errors.FileReferenceExpiredError) as exc:
                     message = None

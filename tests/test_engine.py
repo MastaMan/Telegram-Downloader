@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from telethon import errors
+from telethon.tl.functions.upload import GetFileRequest
 from telethon.tl.types import InputMessagesFilterDocument
 from tgzip.engine import Engine, error_text
 
@@ -363,6 +364,63 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(states[2], ('error', error_text(TimeoutError())))
         self.assertIn('did not respond in time', states[2][1])
         self.assertFalse([value for name, value in self.events if name == 'error'])
+
+    async def test_a_file_telegram_only_answers_with_waits_gives_its_slot_back(self):
+        # Telegram answered a few particular files with nothing but 3-9 s waits;
+        # they held every download slot and nothing else was downloaded for days.
+        self.queue_files(3)
+        self.engine.settings['parallel_downloads'] = 1
+        get_file = GetFileRequest.CONSTRUCTOR_ID
+        remembered = {get_file: 0.0}
+        self.engine.client._flood_waited_requests = remembered
+        attempts = []
+        async def transfer(client, message, job, gate, progress, *, limiter=None):
+            attempts.append(job['message'])
+            if job['message'] == 1:
+                remembered[get_file] = 1.0
+                raise errors.FloodWaitError(request=None, capture=9)
+            progress(0, 0)
+            progress(job['size'], 0)
+        async def no_wait(*args):
+            pass
+        with patch.object(self.engine, 'checker', return_value=None), patch('tgzip.engine.download', transfer), \
+             patch('tgzip.engine.asyncio.sleep', no_wait), patch('tgzip.engine.STUCK_AFTER', 0):
+            self.engine.launch('downloading', self.engine.download_queue)
+            await asyncio.wait_for(self.engine.task, 2)
+        self.assertEqual(attempts, [1] * 5 + [2, 3])
+        # Telethon's wait remembered for every GetFile request is forgotten after each wait.
+        self.assertNotIn(get_file, remembered)
+        states = {job['message']: (job['state'], job['error']) for job in self.engine.store.jobs(123, -100)}
+        self.assertEqual((states[2][0], states[3][0]), ('done', 'done'))
+        self.assertEqual(states[1][0], 'error')
+        self.assertIn('Telegram kept asking to wait for this file (5 waits', states[1][1])
+        self.assertIn('Start retries it', states[1][1])
+        self.assertFalse([value for name, value in self.events if name == 'error'])
+
+    async def test_waits_for_every_file_never_set_the_whole_queue_aside(self):
+        self.queue_files(4)
+        self.engine.settings['parallel_downloads'] = 1
+        waits = [errors.FloodWaitError(request=None, capture=5) for _ in range(20)]
+        attempts = []
+        async def transfer(client, message, job, gate, progress, *, limiter=None):
+            attempts.append(job['message'])
+            if waits:
+                raise waits.pop()
+            progress(0, 0)
+            progress(job['size'], 0)
+        async def no_wait(*args):
+            pass
+        with patch.object(self.engine, 'checker', return_value=None), patch('tgzip.engine.download', transfer), \
+             patch('tgzip.engine.asyncio.sleep', no_wait), patch('tgzip.engine.STUCK_AFTER', 0), \
+             patch('tgzip.engine.STUCK_IN_A_ROW', 2):
+            self.engine.launch('downloading', self.engine.download_queue)
+            await asyncio.wait_for(self.engine.task, 2)
+        # Two files are set aside; then no data arrives anywhere, so the third waits in its slot.
+        self.assertEqual(attempts, [1] * 5 + [2] * 5 + [3] * 11 + [4])
+        states = [job['state'] for job in sorted(self.engine.store.jobs(123, -100), key=lambda job: job['message'])]
+        self.assertEqual(states, ['error', 'error', 'done', 'done'])
+        logs = [value for name, value in self.events if name == 'log']
+        self.assertEqual(sum('asking every file to wait' in value for value in logs), 1)
 
     async def test_disk_errors_still_stop_the_queue(self):
         self.queue_files(3)

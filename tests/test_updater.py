@@ -156,34 +156,45 @@ class UpdaterTests(unittest.TestCase):
             updater.fetch('https://api.github.com/test', self.root / 'download', 10, self.cancel, lambda text: None)
         self.assertFalse((self.root / 'bootstrap.py').exists())
 
-    def test_git_checkout_uses_fast_forward_and_rechecks_local_changes(self):
+    def test_git_checkout_moves_main_to_the_published_commit(self):
         (self.root / '.git').mkdir()
         calls = []
         def git(root, args, *rest, **kwargs):
             calls.append(args)
             if args == ['rev-parse', 'HEAD']:
                 return 0, 'b' * 40
-            if args == ['branch', '--show-current']:
-                return 0, 'main'
+            if args[:2] == ['merge-base', '--is-ancestor']:
+                return 1, ''
             return 0, ''
         with patch('updater.run_git', git):
             plan = self.prepare()
             self.assertFalse((plan.parent / 'source.zip').exists())
             updater.install(plan)
-        self.assertIn(['merge', '--ff-only', SHA], calls)
-        self.assertEqual(calls.count(['status', '--porcelain', '--untracked-files=no']), 2)
+        self.assertIn(['merge-base', '--is-ancestor', SHA, 'b' * 40], calls)
+        self.assertEqual(calls[-2:], [['checkout', '--force', '-B', 'main', SHA], ['reset', '--hard', SHA]])
 
-    def test_dirty_git_checkout_is_not_updated(self):
+    def test_git_checkout_with_local_commits_on_top_is_current(self):
         (self.root / '.git').mkdir()
+        calls = []
         def git(root, args, *rest, **kwargs):
-            if args == ['rev-parse', 'HEAD']:
-                return 0, 'b' * 40
-            if args == ['branch', '--show-current']:
-                return 0, 'main'
-            return 0, ' M tgzip/ui.py'
-        with patch('updater.run_git', git), patch('updater.fetch', self.fetch), self.assertRaises(updater.UpdateError):
-            updater.prepare_update(self.root, lambda text: None, self.cancel)
-        self.assertFalse((self.root / 'bootstrap.py').exists())
+            calls.append(args)
+            return 0, 'b' * 40 if args == ['rev-parse', 'HEAD'] else ''
+        with patch('updater.run_git', git), patch('updater.fetch', self.fetch):
+            self.assertIsNone(updater.prepare_update(self.root, lambda text: None, self.cancel))
+        self.assertFalse(any(args[0] in ('checkout', 'reset') for args in calls))
+
+    def test_changed_checkout_during_download_is_not_installed(self):
+        (self.root / '.git').mkdir()
+        stage = self.root / '.updates' / 'fixture'
+        stage.mkdir(parents=True)
+        updater.atomic_json(stage / 'plan.json', {'root': str(self.root), 'mode': 'git', 'previous': 'b' * 40, 'sha': SHA})
+        calls = []
+        def git(root, args, *rest, **kwargs):
+            calls.append(args)
+            return 0, 'c' * 40
+        with patch('updater.run_git', git), self.assertRaises(updater.UpdateError):
+            updater.install(stage / 'plan.json')
+        self.assertEqual(calls, [['rev-parse', 'HEAD']])
 
     def test_interrupted_zip_install_rolls_back_on_next_start(self):
         plan = self.prepare()
@@ -252,7 +263,7 @@ class UpdaterTests(unittest.TestCase):
                 process.communicate(timeout=3)
 
     @unittest.skipUnless(shutil.which('git'), 'Git is required for checkout integration')
-    def test_real_git_install_fast_forwards_without_removing_untracked_data(self):
+    def test_real_git_install_replaces_local_edits_and_commits_but_keeps_untracked_data(self):
         import subprocess
         environment = dict(os.environ, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
         def git(*args):
@@ -269,15 +280,28 @@ class UpdaterTests(unittest.TestCase):
         git('commit', '-am', 'New fixture')
         latest = git('rev-parse', 'HEAD')
         git('reset', '--hard', previous)
+        # Someone edited and committed the source locally, then edited it again on another branch.
+        (self.root / 'app.py').write_text('local commit = True')
+        git('commit', '-am', 'Local fix')
+        git('checkout', '-b', 'experiment')
+        (self.root / 'app.py').write_text('uncommitted = True')
+        (self.root / 'helper.py').write_text('staged = True')
+        git('add', 'helper.py')
+        local = git('rev-parse', 'HEAD')
         (self.root / 'my-download.rar').write_bytes(b'keep this')
+        (self.root / 'settings.json').write_text('{"keep": true}')
         stage = self.root / '.updates' / 'fixture'
         stage.mkdir(parents=True)
-        updater.atomic_json(stage / 'plan.json', {'root': str(self.root), 'mode': 'git', 'previous': previous, 'sha': latest})
+        updater.atomic_json(stage / 'plan.json', {'root': str(self.root), 'mode': 'git', 'previous': local, 'sha': latest})
         with patch.dict(os.environ, environment):
             updater.install(stage / 'plan.json')
         self.assertEqual(git('rev-parse', 'HEAD'), latest)
+        self.assertEqual(git('branch', '--show-current'), 'main')
+        self.assertEqual(git('status', '--porcelain', '--untracked-files=no'), '')
         self.assertEqual((self.root / 'app.py').read_text(), 'new = True')
+        self.assertFalse((self.root / 'helper.py').exists())
         self.assertEqual((self.root / 'my-download.rar').read_bytes(), b'keep this')
+        self.assertEqual((self.root / 'settings.json').read_text(), '{"keep": true}')
 
     def test_cancelled_git_operation_reaps_its_process(self):
         import sys

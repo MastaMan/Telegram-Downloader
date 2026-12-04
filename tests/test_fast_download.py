@@ -162,6 +162,35 @@ class RealTelethonTests(unittest.IsolatedAsyncioTestCase):
         await client.disconnect()
 
 
+    async def test_a_wait_for_one_file_no_longer_fails_every_other_file(self):
+        """Telethon remembers a wait per request type: without forgetting it, a part of
+        any other file fails at once with the remembered wait, without asking Telegram."""
+        import time
+        from telethon import TelegramClient
+        from telethon.sessions import StringSession
+        from tgzip.fast_download import forget_file_wait
+        client = TelegramClient(StringSession(), 123, 'a' * 32, flood_sleep_threshold=0)
+        sent = []
+        class Sender:
+            def send(self, request, ordered=False):
+                sent.append(request)
+                future = asyncio.get_running_loop().create_future()
+                future.set_result(types.upload.File(types.storage.FilePartial(), 0, b'data'))
+                return future
+        request = functions.upload.GetFileRequest(types.InputDocumentFileLocation(1, 2, b'', ''), 0, CHUNK)
+        client._flood_waited_requests[request.CONSTRUCTOR_ID] = time.time() + 9
+        client._flood_waited_requests[functions.messages.GetHistoryRequest.CONSTRUCTOR_ID] = time.time() + 9
+        with self.assertRaises(errors.FloodWaitError):
+            await client._call(Sender(), request)
+        self.assertEqual(sent, [])
+        forget_file_wait(client)
+        self.assertEqual((await client._call(Sender(), request)).bytes, b'data')
+        self.assertEqual(len(sent), 1)
+        # Waits of other requests are kept.
+        self.assertIn(functions.messages.GetHistoryRequest.CONSTRUCTOR_ID, client._flood_waited_requests)
+        await client.disconnect()
+
+
 class PartStreamTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         FakeSender.created = []
@@ -308,9 +337,16 @@ class PartRetryTests(unittest.IsolatedAsyncioTestCase):
             raise errors.FloodWaitError(request=request, capture=40)
         client._call = wait
         reports = []
+        client._flood_waited_requests = {}
+        async def wait(sender, request):
+            # Telethon remembers the wait for every GetFile request before raising it.
+            client._flood_waited_requests[request.CONSTRUCTOR_ID] = 1.0
+            raise errors.FloodWaitError(request=request, capture=40)
+        client._call = wait
         pool = SenderPool(client, report=lambda *args: reports.append(args))
         with self.assertRaises(errors.FloodWaitError):
             await pool.part(2, None, 0)
+        self.assertEqual(client._flood_waited_requests, {})
         self.assertEqual(pool.limit.limit, 8)
         self.assertEqual(reports, [(16, 8, 'Telegram asked to wait 40 s')])
         self.assertEqual(pool.limit.active, 0)

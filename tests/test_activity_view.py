@@ -32,6 +32,8 @@ class ActivityViewTests(unittest.TestCase):
             'Telegram non-Premium download limit: waiting 3 seconds. Stop remains available.': 'wait',
             'Parts downloading at once: 16 → 8 (Telegram asked to wait 38 s).': 'wait',
             'Scan: Telegram requested a 20-second wait. Scanning continues automatically.': 'wait',
+            'Telegram is asking every file to wait. Files wait in their download slots instead of being set aside.': 'wait',
+            'File #12: Telegram kept asking to wait for this file (5 waits, no data for 1 min 0 s). Set aside so other files continue; partial data is kept and Start retries it.': 'error',
             'Connection retry 1/5 (TimeoutError). Partial file saved.': 'network',
             'Telegram connection lost. Reconnecting automatically; partial files are kept.': 'network',
             'Reconnected to Telegram after 12 s.': 'network',
