@@ -1,5 +1,21 @@
 # Validation and release limits
 
+## Patch release 1.0.19: one known-files record across channels, folder files, honest counters — 10 December 2026
+
+Written on the owner's Windows PC while a second channel (3D_Blocks, about 98,100 archives) was hunted after the first (Models Channel, 188,160 downloaded), and published from a fresh clone of 1.0.18.
+
+**Same model in another format.** The exact-name and document checks of **Skip already downloaded** missed reposts of one model as `.zip` in one channel and `.rar` in another (3,740 pairs) or with a regenerated uniqid; about 1,000 such copies (42 GB) had already been downloaded. Archives whose model number was already downloaded in any chat are now skipped too. On the owner's database (read-only) the 3D_Blocks queue fell from 7,460 to 4,559 archives; the Models Channel queue was unchanged.
+
+**Archives in the download folder.** The owner sorts downloads into their own subfolders of the download folder; 229 of 1,548 archives there were unknown to the database and 43 were queued again. Each download pass now records archives found anywhere under the download folder (except `wrong_archives` and `.part` files) in `local_files`, so they count as downloaded and stay known after they are moved. Read-only simulation on the owner's data: 1,704 archives would be added and the 3D_Blocks queue would drop by 45 more.
+
+**Counters.** The Downloaded metric showed `2626 / 98126`, and the progress bar, byte totals and Time left counted 90,938 skipped archives (about 4.3 TB), which read as 98 thousand files still to download. They now cover only archives the chat downloads (`2,626 / 7,188`); the tooltip gives the number skipped.
+
+Windows 11, Python 3.14 (`.venv-py314`), offscreen Qt: **296 tests**, 290 passed, one skipped and five failed; the same five fail on this PC without these changes (four `test_ui` layout checks under offscreen Qt and `test_actual_bootstrap_trampoline_handles_paths_and_arguments`). The environment probe and compilation passed. New tests cover model numbers of uploader names, skipping the same model from another chat or format, archives found in the download folder and its subfolders (including a copy at a waiting job's target path, `wrong_archives` and `.part` files left out, and names that stay known after the files are removed), progress totals without skipped archives, and the Downloaded metric.
+
+Python **3.12** on macOS, offscreen Qt: **296 tests**, 286 passed and ten skipped (Windows DPAPI and nine launcher tests that need PowerShell); the four `test_ui` layout checks that fail under offscreen Qt on the Windows PC pass here. The environment probe, compilation, the demo start and whitespace checks passed; the documentation preview was refreshed to v1.0.19.
+
+Not exercised: a live Telegram download pass with these rules and the folder registration on the owner's real download folder.
+
 ## Patch release 1.0.18: shortcut without a console window, stricter name filter, launcher fix — 10 December 2026
 
 **Shortcut.** The app writes a Qt-rendered **FH** icon (`app.ico`, PNG-based, 16–256 px) to the data folder, (re)writes a **Telegram File Hunter** shortcut in the Start menu on every Windows start and once on the desktop (`shortcuts.json`), and sets an explicit AppUserModelID so the taskbar shows its own icon. The shortcut runs `pythonw.exe bootstrap.py`; with no console the launcher's PowerShell section runs with `CREATE_NO_WINDOW`, and "already running" or a failed start appear in a message box. Start.bat is unchanged as the install and repair entry point. The icon was shown to the owner as a mockup before implementation.

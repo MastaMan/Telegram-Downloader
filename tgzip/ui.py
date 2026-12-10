@@ -648,7 +648,8 @@ class Window(QMainWindow):
         pattern_row.addWidget(self.filter_reset)
         hunt_layout.addLayout(pattern_row)
         self.skip_check = CheckBox('Skip already downloaded')
-        self.skip_check.setToolTip('Skip archives whose name or Telegram file was already downloaded or marked in any chat.')
+        self.skip_check.setToolTip('Skip archives whose name, model number or Telegram file was already downloaded '
+                                   'or marked in any chat, or that lie anywhere in the download folder.')
         self.skip_check.toggled.connect(self.save_hunting)
         hunt_layout.addWidget(self.skip_check)
         dest_card, dest_layout = self.collapsible('folder', 'Download folder')
@@ -1187,8 +1188,11 @@ class Window(QMainWindow):
             widget.setEnabled(self.state != 'updating')
 
     def update_summary(self, summary):
-        self.done_value.setText(f'{summary["complete"]} / {summary["total"]}')
         skipped = summary.get('skipped', 0)
+        # Skipped archives are not downloaded here, so they are not part of the goal.
+        self.done_value.setText(f'{summary["complete"]:,} / {summary["total"] - skipped:,}')
+        self.done_value.setToolTip(f'Downloaded of the archives this chat downloads. {skipped:,} skipped archives '
+                                   '(already downloaded or not matching the name filter) are not counted.')
         remaining = summary['total'] - summary['complete'] - skipped
         self.queue_caption.setText(f'{remaining:,} remaining · {summary["complete"]:,} downloaded · {skipped:,} skipped · {summary["failed"]} failed')
         mode = self.queue_filter.currentData()

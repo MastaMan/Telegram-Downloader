@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from telethon import errors
 from tgzip.engine import Engine
-from tgzip.storage import DEFAULT_NAME_FILTER, SKIP_FILTER, SKIP_KNOWN, name_matcher
+from tgzip.storage import DEFAULT_NAME_FILTER, SKIP_FILTER, SKIP_KNOWN, model_number, name_matcher
 from tgzip.transfer import TransferError
 
 
@@ -29,6 +29,13 @@ class NameMatcherTests(unittest.TestCase):
                      '107969.613dd96db967.rar', '2153362.18121w2231498.rar', '1675767.5145ehe69hg53.rar',
                      '3034727.5f646e587273c Mesa Ceramic Table Lamp.zip', '7407604.67a7dac35b142.rar.rar'):
             self.assertFalse(matches(name), name)
+
+    def test_model_number_of_uploader_names(self):
+        for name, number in (('663926.57f8c54757f0c.zip', '663926'), ('663926.57F8C54757F0C.RAR', '663926'),
+                             ('1001616_58e8f21dc5be4.rar', '1001616'), ('3015327.5f5219c3ae04e .rar', '3015327'),
+                             ('02.part1.rar', None), ('Readable name.rar', None), ('2153362.18121w2231498.rar', None),
+                             ('pack.rar', None)):
+            self.assertEqual(model_number(name), number, name)
 
     def test_text_mode_disabled_filter_and_invalid_regex(self):
         matches = name_matcher({'name_filter_mode': 'text', 'name_filter': 'Pack'})
@@ -103,6 +110,52 @@ class HuntingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.engine.store.queue_page(123, -100, 'unfinished')['matching'], 0)
         self.assertTrue(any(name == 'log' and 'skip 2 already downloaded and 1 not matching' in value
                             for name, value in self.events))
+
+    async def test_same_model_from_another_channel_or_format_is_skipped(self):
+        # One channel posted the .zip, another reposts the same model as .rar or with a new uniqid.
+        self.add(-200, 1, '663926.57f8c54757f0c.zip', document=501, state='done')
+        self.add(-200, 2, '2573237.5d9c584e49fcc.rar', document=502, state='done')
+        self.add(-100, 10, '663926.57f8c54757f0c.rar', document=901)
+        self.add(-100, 11, '2573237.5d9c584e49f22.rar', document=902)
+        self.add(-100, 12, '4845287.63cecb6879662.zip', document=903)   # a new model, posted twice
+        self.add(-100, 13, '4845287.63cecb6879662.rar', document=904)
+        self.add(-100, 14, '6467747.6628ddf608f44.rar', document=905)   # a new model
+        await self.download()
+        self.assertEqual(self.fetched, [12, 14])
+        states = {job['message']: (job['state'], job['error']) for job in self.engine.store.jobs(123, -100)}
+        for message in (10, 11, 13):
+            self.assertEqual(states[message], ('skipped', SKIP_KNOWN), message)
+
+    async def test_archives_in_the_download_folder_count_as_downloaded_and_stay_known(self):
+        # Put there by hand, sorted into the user's own subfolder, quarantined, and a partial download.
+        for relative in ('6666.67a7dac35b146.zip', 'Models/5555.67a7dac35b145.rar',
+                         'wrong_archives/damaged/7777.67a7dac35b147.rar', '8888.67a7dac35b148.rar.part'):
+            (self.downloads / relative).parent.mkdir(parents=True, exist_ok=True)
+            (self.downloads / relative).write_bytes(b'x')
+        self.add(-100, 10, '6666.67a7dac35b146.zip')
+        self.add(-100, 11, '5555.67a7dac35b145.zip')   # the same model as a .zip
+        self.add(-100, 12, '7777.67a7dac35b147.rar')
+        self.add(-100, 13, '8888.67a7dac35b148.rar')
+        await self.download()
+        self.assertEqual(self.fetched, [12, 13])
+        for message in (10, 11):
+            self.assertEqual((self.job(-100, message)['state'], self.job(-100, message)['error']), ('skipped', SKIP_KNOWN))
+        self.assertTrue(any('2 archives that this queue did not download' in value for name, value in self.events if name == 'log'))
+        # The names stay in the database after the files are moved away.
+        (self.downloads / '6666.67a7dac35b146.zip').unlink()
+        (self.downloads / 'Models' / '5555.67a7dac35b145.rar').unlink()
+        names, _ = self.engine.store.known_files()
+        self.assertIn('6666.67a7dac35b146.zip', names)
+        self.assertIn('5555.67a7dac35b145.rar', names)
+        found = sorted(name for (name,) in self.engine.store.db.execute('SELECT name FROM local_files'))
+        self.assertEqual(found, ['5555.67a7dac35b145.rar', '6666.67a7dac35b146.zip'])
+
+    async def test_progress_totals_leave_out_skipped_archives(self):
+        self.add(-100, 1, '1.67a7dac35b141.rar', state='done', size=100)
+        self.add(-100, 2, '2.67a7dac35b142.rar', size=300)
+        self.add(-100, 3, '3.67a7dac35b143.rar', state='skipped', size=5000)
+        summary = self.engine.store.summary(123, -100)
+        self.assertEqual((summary['total'], summary['skipped'], summary['bytes'], summary['received']), (3, 1, 400, 100))
 
     async def test_relaxed_rules_restore_skipped_files_for_next_pass(self):
         self.add(-200, 1, 'pack.rar', document=501, state='done')

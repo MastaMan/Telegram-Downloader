@@ -591,6 +591,14 @@ class UITests(unittest.TestCase):
         self.assertEqual(len(window.transfer_tiles), 4)
         window.close()
 
+    def test_downloaded_count_leaves_out_skipped_archives(self):
+        window = Window()
+        summary = {'total': 98126, 'complete': 2626, 'failed': 0, 'skipped': 90938, 'bytes': 200, 'received': 150}
+        window.on_event('queue', {'rows': [], 'summary': summary})
+        self.assertEqual(window.done_value.text(), '2,626 / 7,188')
+        self.assertIn('4,562 remaining', window.queue_caption.text())
+        window.close()
+
     def test_saved_queue_shows_overall_progress_before_start_and_after_stop(self):
         window = Window()
         summary = {'total': 2, 'complete': 1, 'failed': 0, 'bytes': 200, 'received': 150}

@@ -14,7 +14,8 @@ from telethon.crypto import aes
 from PySide6.QtCore import QObject, Signal
 from .security import Vault, validate_keys, import_legacy_session
 from .storage import (parallel_downloads, speed_limit, Store, atomic_write, load_settings, safe_name, archive_extension,
-                      name_matcher, SkipRules, FILTER_MODES, SKIP_KNOWN, SKIP_FILTER, is_network_path, FilenameAllocator)
+                      name_matcher, SkipRules, FILTER_MODES, SKIP_KNOWN, SKIP_FILTER, is_network_path, FilenameAllocator,
+                      archives_in_folder)
 from .transfer import download, DownloadLimiter, TransferError
 from .archive_check import check_archive, find_winrar, quarantine_destination, move_to_quarantine
 from .filename_restore import legacy_source, fingerprint, rename_completed, restore_move
@@ -1083,9 +1084,23 @@ class Engine:
                                'summary': summary,
                                'files': [dict(row, message=message) for message, row in self.transfers.items()]})
 
+    async def register_folder_files(self):
+        """Archives in the download folder count as downloaded, also those put there by hand or sorted
+        into subfolders. The database keeps their names after the files are moved away."""
+        folder = self.settings.get('download_dir')
+        if not folder or not Path(folder).is_dir():
+            return 0
+        files = await asyncio.to_thread(archives_in_folder, folder)
+        added = self.store.register_found_files(files)
+        if added:
+            self.emit('log', f'Download folder: {added:,} archives that this queue did not download were added to the '
+                             'database. They count as downloaded for Skip already downloaded.')
+        return added
+
     async def download_jobs(self, wake):
         account, chat = self.account, self.chat
         after = 0
+        await self.register_folder_files()
         filenames = self.store.filename_allocator()
         self.rules = self.build_rules()
         self.apply_rules(account, chat, self.rules)

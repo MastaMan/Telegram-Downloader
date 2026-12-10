@@ -19,7 +19,37 @@ UNFINISHED = "state NOT IN ('done','skipped')"
 # sets such as 02.part1.rar and hand-renamed look-alikes such as 2153362.18121w2231498.rar.
 DEFAULT_NAME_FILTER = r'^\d+\.[0-9a-f]{13}\.(zip|rar|ZIP|RAR)$'
 FILTER_MODES = ('regex', 'text')
-SKIP_KNOWN = 'Skipped: a file with this name or Telegram document was already downloaded.'
+SKIP_KNOWN = ('Skipped: a file with this name, the same model number or the same Telegram document '
+              'was already downloaded.')
+# The model number of a PHP uploader name: digits, a dot or underscore, then the start of
+# uniqid(). Channels repost the same model as .zip in one place and .rar in another
+# (663926.57f8c54757f0c.zip / 663926.57f8c54757f0c.rar), or with a re-generated uniqid,
+# so the number identifies the model where the exact name does not. Names without this
+# shape (02.part1.rar, "Readable name.rar") have no model number.
+MODEL_NUMBER = re.compile(r'^(\d+)[._][0-9a-f]{8}', re.IGNORECASE)
+
+
+def model_number(name):
+    """The site's model number in an uploader archive name, or None."""
+    match = MODEL_NUMBER.match(name.strip())
+    return match[1] if match else None
+
+
+def archives_in_folder(folder):
+    """(path, name, size) of every archive under the download folder, the user's own subfolders included.
+
+    wrong_archives (damaged or password-protected copies) and partial downloads are left out."""
+    found = []
+    for root, directories, files in os.walk(folder):
+        directories[:] = [name for name in directories if name.casefold() != 'wrong_archives']
+        for name in files:
+            if name.lower().endswith(('.zip', '.rar')):
+                path = os.path.join(root, name)
+                try:
+                    found.append((path, name, os.path.getsize(path)))
+                except OSError:
+                    pass  # Removed or locked while listing.
+    return found
 SKIP_FILTER = 'Skipped: the filename does not match the name filter.'
 
 
@@ -44,11 +74,15 @@ class SkipRules:
         self.matcher = matcher
         # (case-folded names, document IDs) completed in any chat, or None when off.
         self.known = known
+        # Model numbers of those names: another archive of the same model counts as known.
+        self.models = None if known is None else {number for number in map(model_number, known[0]) if number}
 
     def reason(self, job):
-        if self.known is not None and (job['name'].casefold() in self.known[0]
-                                       or str(job['document']) in self.known[1]):
-            return SKIP_KNOWN
+        if self.known is not None:
+            number = model_number(job['name'])
+            if (job['name'].casefold() in self.known[0] or str(job['document']) in self.known[1]
+                    or (number is not None and number in self.models)):
+                return SKIP_KNOWN
         if self.matcher is not None and not self.matcher(job['name']):
             return SKIP_FILTER
         return None
@@ -58,6 +92,8 @@ class SkipRules:
         if self.known is not None:
             self.known[0].add(job['name'].casefold())
             self.known[1].add(str(job['document']))
+            if (number := model_number(job['name'])) is not None:
+                self.models.add(number)
 
 
 def speed_limit(value=None):
@@ -353,6 +389,21 @@ class Store:
         with self.db:
             self.db.execute('INSERT OR REPLACE INTO local_files VALUES (?,?,?,?)', (str(path), name, size, status))
 
+    def register_found_files(self, files):
+        """Remember archives found in the download folder that the queue did not download itself.
+
+        Their names stay known after the files are moved or deleted, like completed downloads."""
+        # Only completed downloads are the queue's own files: a waiting job's target path can hold a
+        # copy put there by hand after the scan, and that copy must count too.
+        tracked = {FilenameAllocator.key(path) for (path,) in self.db.execute("SELECT path FROM jobs WHERE state='done'")}
+        listed = {FilenameAllocator.key(path) for (path,) in self.db.execute('SELECT path FROM local_files')}
+        new = [(str(path), name, size, 'found') for path, name, size in files
+               if FilenameAllocator.key(path) not in tracked and FilenameAllocator.key(path) not in listed]
+        if new:
+            with self.db:
+                self.db.executemany('INSERT OR IGNORE INTO local_files VALUES (?,?,?,?)', new)
+        return len(new)
+
     def apply_skip_rules(self, account, chat, rules):
         """Skip or restore every waiting job in one transaction; return skip counts by reason."""
         counts = Counter()
@@ -420,8 +471,11 @@ class Store:
         return result
 
     def summary_totals(self, account, chat):
-        row = self.db.execute('''SELECT COUNT(*) total, COALESCE(SUM(size),0) bytes,
-            COALESCE(SUM(MIN(done,size)),0) received,
+        # Progress bytes cover only archives this chat downloads: skipped archives (already
+        # downloaded elsewhere or filtered out) would otherwise show terabytes still to come.
+        row = self.db.execute('''SELECT COUNT(*) total,
+            COALESCE(SUM(CASE WHEN state!='skipped' THEN size END),0) bytes,
+            COALESCE(SUM(CASE WHEN state!='skipped' THEN MIN(done,size) END),0) received,
             COALESCE(SUM(state='done'),0) complete,
             COALESCE(SUM(state='error'),0) failed,
             COALESCE(SUM(state='skipped'),0) skipped,
