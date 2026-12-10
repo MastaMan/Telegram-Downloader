@@ -14,7 +14,7 @@ Formerly Telegram Archive Desktop. A standalone Windows application for download
 
 The selected chat is remembered for each account and restored next time. The chat selector stays available during scanning, downloading, and pauses. Switching chats safely stops the current operation, retains its partial files, and opens the other chat's saved queue. **Downloads never start automatically on launch or chat selection.** Only clicking a pinned chat in the hunting list starts scanning and downloading it.
 
-For a desktop shortcut, right-click `Start.bat` → **Show more options → Send to → Desktop (create shortcut)**. Keep the project folder in place. The shortcut still points to the same single launcher.
+After the first start the app adds a **Telegram File Hunter** shortcut with its own icon to the Start menu and, once, to the desktop. The shortcut opens the app like any Windows program, without a console window; it runs the same launcher as `Start.bat`. Keep the project folder in place; `Start.bat` still installs, repairs and starts the app.
 
 ## Download performance
 
@@ -40,7 +40,7 @@ Intermediate download progress is batched into one database transaction about on
 - Groups and channels, including archived dialogs; searchable chat selector and automatic restoration of the last selection.
 - **Pinned chats** in a scrollable list: one click scans the chat for new messages and downloads the archives allowed by the Hunting rules. **Hunt all** does this for every pinned chat in turn.
 - Scans request only messages with documents and continue automatically after Telegram FloodWait requests.
-- **Hunting rules** for all chats: a filename filter (regex or plain text; by default `^[0-9a-z]+\.[0-9a-z]+\.(zip|rar)$` for names such as `7407604.67a7dac35b142.rar`) and skipping archives already downloaded in any chat, by name or Telegram file. Skipped archives remain visible in their own queue view.
+- **Hunting rules** for all chats: a filename filter (regex or plain text; by default `^\d+\.[0-9a-f]{13}\.(zip|rar|ZIP|RAR)$` for PHP uploader names such as `7407604.67a7dac35b142.rar`) and skipping archives already downloaded in any chat, by name or Telegram file. Skipped archives remain visible in their own queue view.
 - All chats save into one folder by default; **Folder per chat** keeps a subfolder per chat. Archives without downloaded data follow the current setting.
 - **Import old files…** renames archives from the earlier scripts (`group_<id>` folders, `name__msg<id>.zip`) to their original names, moves them into the download folder without overwriting, and skips them in future downloads.
 - ZIP and RAR selection: `.zip` / `.rar` filenames, case-insensitive; nameless documents require a matching MIME type.

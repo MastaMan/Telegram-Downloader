@@ -17,6 +17,24 @@ ENV = ROOT / ('.venv-py314' if WINDOWS else '.venv')
 PYTHON = ENV / ('Scripts/python.exe' if WINDOWS else 'bin/python')
 PYTHONW = ENV / 'Scripts/pythonw.exe'
 FLAGS = subprocess.CREATE_NO_WINDOW if WINDOWS else 0
+NO_WINDOW = 0x08000000  # subprocess.CREATE_NO_WINDOW, also defined off Windows for tests.
+
+
+def windowless():
+    """Started by the Start menu or desktop shortcut through pythonw.exe: no console to write to."""
+    return WINDOWS and sys.stdout is None
+
+
+def notice(title, text):
+    """A message for the user: the console, or a message box when there is no console."""
+    if not windowless():
+        print(text)
+        return
+    try:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, text, title, 0x40)
+    except (AttributeError, OSError):
+        pass
 
 
 def runtime_error():
@@ -81,13 +99,19 @@ def windows_launcher(args):
     """Use the same self-contained launcher after updates, even from old Python."""
     environment = os.environ.copy()
     environment['TD_START_FILE'] = str(ROOT / 'Start.bat')
-    environment['TD_PREFERRED_PYTHON'] = str(getattr(sys, '_base_executable', sys.executable))
+    preferred = Path(getattr(sys, '_base_executable', sys.executable))
+    if preferred.name.lower() == 'pythonw.exe':
+        # The runtime selector runs the console interpreter and waits for it.
+        preferred = preferred.with_name('python.exe')
+    environment['TD_PREFERRED_PYTHON'] = str(preferred)
     environment['TD_LAUNCH_ARGS'] = json.dumps(args)
     environment.pop('TD_RUNTIME_READY', None)
     command = "$s=[IO.File]::ReadAllText($env:TD_START_FILE); & ([ScriptBlock]::Create(($s -split '(?m)^# POWERSHELL_BEGIN\\r?\\n',2)[1]))"
     powershell = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    # From the shortcut the same launcher runs hidden; first-time setup still shows its own window.
     return subprocess.run([str(powershell), '-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass',
-                           '-Command', command], cwd=ROOT, env=environment).returncode
+                           '-Command', command], cwd=ROOT, env=environment,
+                          creationflags=NO_WINDOW if windowless() else 0).returncode
 
 
 def app_running():
@@ -138,10 +162,14 @@ def main():
         if not startup_ready(ROOT):
             return 0
         if app_running():
-            print('Telegram File Hunter is already running. Use the existing window.')
+            notice('Telegram File Hunter', 'Telegram File Hunter is already running. Use the existing window.')
             return 0
         if os.environ.get('TD_RUNTIME_READY') != '1' or sys.version_info[:2] != (3, 14):
-            return windows_launcher(sys.argv[1:])
+            code = windows_launcher(sys.argv[1:])
+            if code and windowless():
+                notice('Telegram File Hunter', 'Startup could not finish. Run Start.bat in the application folder '
+                                               'to see what happened; details are in setup.log.')
+            return code
     problem = runtime_error()
     if problem:
         print(problem)

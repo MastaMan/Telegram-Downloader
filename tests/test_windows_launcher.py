@@ -142,8 +142,11 @@ $list = @(
     (P 22 1 'python.exe' "python `"$(Join-Path $other 'bot.py')`"" 'C:\Python\python.exe'),
     (P 23 1 'notepad.exe' "notepad $root" 'C:\Windows\notepad.exe'),
     (P 24 1 'pythonw.exe' 'C:\Elsewhere\pythonw.exe -m tgzip' 'C:\Elsewhere\pythonw.exe'),
-    (P 25 1 'python.exe' 'python -m tgzipper' 'C:\Python\python.exe')
+    (P 25 1 'python.exe' 'python -m tgzipper' 'C:\Python\python.exe'),
+    # A relative script path belongs to that process's own working folder, never this one.
+    (P 26 1 'python.exe' 'python downloader.py' 'C:\Python\python.exe')
 )
+[Environment]::CurrentDirectory = $legacy
 $found = (@(Select-LeftoverProcesses $list $root 11) | ForEach-Object { "$($_.Id):$($_.Kind)" }) -join ','
 if ($found -ne '20:app,21:script,24:app') { throw "Unexpected targets: $found" }
 # The update helper and bootstrap that started this launcher are its ancestors.

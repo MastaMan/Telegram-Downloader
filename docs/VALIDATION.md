@@ -1,5 +1,15 @@
 # Validation and release limits
 
+## Patch release 1.0.18: shortcut without a console window, stricter name filter, launcher fix — 10 December 2026
+
+**Shortcut.** The app writes a Qt-rendered **FH** icon (`app.ico`, PNG-based, 16–256 px) to the data folder, (re)writes a **Telegram File Hunter** shortcut in the Start menu on every Windows start and once on the desktop (`shortcuts.json`), and sets an explicit AppUserModelID so the taskbar shows its own icon. The shortcut runs `pythonw.exe bootstrap.py`; with no console the launcher's PowerShell section runs with `CREATE_NO_WINDOW`, and "already running" or a failed start appear in a message box. Start.bat is unchanged as the install and repair entry point. The icon was shown to the owner as a mockup before implementation.
+
+**Name filter and launcher**, brought over from the owner's Windows PC: the default name filter is now `^\d+\.[0-9a-f]{13}\.(zip|rar|ZIP|RAR)$` (PHP uploader names with a 13-digit `uniqid()`), which no longer lets through multipart volumes such as `02.part1.rar` or look-alikes such as `2153362.18121w2231498.rar`; a saved filter is not changed automatically (**Default** restores it). `Test-LegacyScript` in Start.bat skips relative script paths, which had been resolved against the launcher folder and closed unrelated Python programs.
+
+Python **3.12** on macOS: **291 tests**, 281 passed and ten skipped (Windows DPAPI and nine launcher tests that need PowerShell, including the new relative-path case). New tests cover the icon file layout and pixels, the window icon sizes, the once-only desktop shortcut and always-refreshed Start menu shortcut with paths passed as data, a failing PowerShell, the base `pythonw.exe` target, and the hidden launcher with message boxes. Compilation, the environment probe, the demo start and whitespace checks passed; the documentation preview was refreshed to v1.0.18.
+
+Not exercised: real Windows shortcut creation, the hidden start, the taskbar icon, and the launcher's PowerShell tests.
+
 ## Patch release 1.0.17: files set aside earlier wait for the rest of the queue — 4 December 2026
 
 The fix written on the owner's Windows PC (sent as files) was compared with 1.0.16. Its useful extra part is adopted: files set aside as **Telegram kept asking to wait for this file** are claimed in the next pass only after every other unfinished file, so a few of them at the head of the queue cannot fill every slot at the start of each pass. Its other parts are covered by 1.0.16 (which also forgets Telethon's remembered GetFile wait and never sets the whole queue aside); its `Start.bat` predated the 1.0.9 launcher fix and was not used.

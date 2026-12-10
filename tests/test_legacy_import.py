@@ -73,7 +73,7 @@ class LegacyImportTests(unittest.IsolatedAsyncioTestCase):
         self.write(self.target / '2435171.5cd011430e865__msg91.zip', b'root copy')
         other_group = self.root / 'telegram zips' / 'group_555'
         self.write(other_group / 'Readable name.rar', b'r')
-        for message, name in ((1, '3800029.619b0e4d1b26c.zip'), (2, 'Readable name.rar'), (3, '1.new.zip')):
+        for message, name in ((1, '3800029.619b0e4d1b26c.zip'), (2, 'Readable name.rar'), (3, '1.67a7dac35b1ee.zip')):
             self.engine.store.scanned(123, -100, message, {'document': message, 'name': name, 'size': 7,
                                                            'path': self.target / name, 'naming_version': 2})
         await self.engine.command('import_old', path=str(self.target))

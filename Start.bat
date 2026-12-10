@@ -123,6 +123,9 @@ function Get-ScriptPaths([string] $commandLine) {
 function Test-LegacyScript([string] $commandLine) {
     # The earlier downloader scripts kept these files beside their .py file.
     foreach ($path in (Get-ScriptPaths $commandLine)) {
+        # A relative path is relative to that process's own working folder, which is unknown here.
+        # Resolving it against this launcher's folder closed unrelated Python programs.
+        if (-not [IO.Path]::IsPathRooted($path)) { continue }
         try { $folder = Split-Path -Parent ([IO.Path]::GetFullPath($path)) } catch { continue }
         foreach ($marker in @('telegram_config.json', 'telegram_zip_session.session')) {
             if ($folder -and (Test-Path -LiteralPath (Join-Path $folder $marker) -PathType Leaf)) { return $true }

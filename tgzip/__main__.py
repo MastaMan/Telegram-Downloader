@@ -5,6 +5,7 @@ from pathlib import Path
 from PySide6.QtCore import QLockFile, QTimer
 from PySide6.QtWidgets import QApplication, QMessageBox
 from shiboken6 import delete
+from . import shortcuts
 from .ui import Window
 
 
@@ -13,9 +14,12 @@ def main():
     parser.add_argument('--demo', action='store_true', help='Preview with sample data; no login or credentials')
     parser.add_argument('--screenshot', help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if os.name == 'nt':
+        shortcuts.set_app_id()
     app = QApplication(sys.argv[:1])
     app.setApplicationName('Telegram File Hunter')
     app.setOrganizationName('TelegramZipDesktop')
+    app.setWindowIcon(shortcuts.app_icon())
     if not args.demo and os.name != 'nt':
         QMessageBox.critical(None, 'Windows required', 'Secure credentials use Windows DPAPI. Run with --demo to preview the interface on another operating system.')
         return 1
@@ -32,6 +36,8 @@ def main():
                 return 0
             from .engine import Bridge
             bridge = Bridge(data_dir)
+            # Start menu and desktop shortcuts start the app without a console window.
+            shortcuts.install(data_dir)
         except Exception as exc:
             QMessageBox.critical(None, 'Startup failed', f'Cannot prepare application data ({type(exc).__name__}). Check your folder permissions.')
             return 1

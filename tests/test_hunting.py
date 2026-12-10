@@ -20,10 +20,14 @@ class NameMatcherTests(unittest.TestCase):
     def test_default_pattern_matches_generated_uploader_names(self):
         matches = name_matcher({})
         self.assertEqual({}.get('name_filter', DEFAULT_NAME_FILTER), DEFAULT_NAME_FILTER)
-        for name in ('7407604.67a7dac35b142.rar', '1.a.zip', 'abc123.0f9.rar'):
+        for name in ('7407604.67a7dac35b142.rar', '18064.526b1b571c0cd.zip', '2119500.5b811d55ea83c.ZIP'):
             self.assertTrue(matches(name), name)
-        for name in ('Model.rar', '7407604.67A7dac35b142.rar', '7407604.67a7dac35b142.RAR', '7407604_67a7.rar',
-                     '7407604.67a7dac35b142.7z', '7407604.67a7.dac.rar', 'x.7407604.67a7dac35b142.rar.exe'):
+        for name in ('Model.rar', '7407604.67A7dac35b142.rar', '7407604.67a7dac35b142.Rar', '7407604_67a7.rar',
+                     '7407604.67a7dac35b142.7z', '7407604.67a7.dac.rar', 'x.7407604.67a7dac35b142.rar.exe',
+                     # Volumes of multipart sets and look-alikes that are not PHP uniqid() names.
+                     '02.part1.rar', '1.a.zip', 'abc123.0f9.rar', '1454912.59fdbf972b485d.rar',
+                     '107969.613dd96db967.rar', '2153362.18121w2231498.rar', '1675767.5145ehe69hg53.rar',
+                     '3034727.5f646e587273c Mesa Ceramic Table Lamp.zip', '7407604.67a7dac35b142.rar.rar'):
             self.assertFalse(matches(name), name)
 
     def test_text_mode_disabled_filter_and_invalid_regex(self):
@@ -75,15 +79,15 @@ class HuntingTests(unittest.IsolatedAsyncioTestCase):
         return next(job for job in self.engine.store.jobs(123, chat) if job['message'] == message)
 
     async def test_download_skips_filtered_and_files_known_from_any_chat(self):
-        self.add(-200, 1, '1111.aaaa.rar', document=501, state='done')
-        self.add(-200, 2, '2222.bbbb.zip', document=502, state='done')
+        self.add(-200, 1, '1111.67a7dac35b141.rar', document=501, state='done')
+        self.add(-200, 2, '2222.67a7dac35b142.zip', document=502, state='done')
         self.engine.store.update(123, -200, 2, verification='quarantined')
-        self.add(-100, 10, '1111.AAAA.rar', document=901)   # same name, any case, other chat
-        self.add(-100, 11, '3333.cccc.zip', document=501)   # same Telegram file, renamed
-        self.add(-100, 12, 'Readable name.rar')              # does not match the default filter
-        self.add(-100, 13, '2222.bbbb.zip', document=902)   # only a quarantined copy exists
-        self.add(-100, 14, '4444.dddd.rar', document=903)
-        self.add(-100, 15, '4444.dddd.rar', document=904)   # duplicate inside this pass
+        self.add(-100, 10, '1111.67a7dac35b141.RAR', document=901)   # same name, any case, other chat
+        self.add(-100, 11, '3333.67a7dac35b143.zip', document=501)   # same Telegram file, renamed
+        self.add(-100, 12, 'Readable name.rar')                       # does not match the default filter
+        self.add(-100, 13, '2222.67a7dac35b142.zip', document=902)   # only a quarantined copy exists
+        self.add(-100, 14, '4444.67a7dac35b144.rar', document=903)
+        self.add(-100, 15, '4444.67a7dac35b144.rar', document=904)   # duplicate inside this pass
         await self.download()
         self.assertEqual(self.fetched, [13, 14])
         states = {job['message']: (job['state'], job['error']) for job in self.engine.store.jobs(123, -100)}
@@ -151,7 +155,7 @@ class HuntingTests(unittest.IsolatedAsyncioTestCase):
         self.engine.chat = -200
         messages = [SimpleNamespace(id=i, document=SimpleNamespace(id=700 + i, size=100, mime_type='application/zip'),
                                     file=SimpleNamespace(name=name), media=i)
-                    for i, name in enumerate(['7407604.67a7dac35b142.rar', 'Readable.rar', '1.b2.zip'], 1)]
+                    for i, name in enumerate(['7407604.67a7dac35b142.rar', 'Readable.rar', '1.67a7dac35b1b2.zip'], 1)]
         async def iter_messages(entity, *, min_id, reverse, filter):
             for message in messages:
                 if message.id > min_id:
@@ -228,7 +232,8 @@ class HuntingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_hunt_all_visits_pinned_chats_in_order_and_continues_after_errors(self):
         self.engine.dialogs[-300] = dialog(-300, 'Hunt C')
-        history = {-100: self.archive_messages(['1.a.rar']), -200: self.archive_messages(['2.b.rar', 'Readable.rar'], 5)}
+        history = {-100: self.archive_messages(['1.67a7dac35b14a.rar']),
+                   -200: self.archive_messages(['2.67a7dac35b14b.rar', 'Readable.rar'], 5)}
         async def iter_messages(entity, *, min_id, reverse, filter):
             if entity == -300:
                 raise ValueError('Fixture chat failure')

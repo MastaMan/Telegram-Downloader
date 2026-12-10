@@ -128,6 +128,35 @@ class BootstrapTests(unittest.TestCase):
             self.assertNotIn("folder's image.png", run.call_args.args[0][-1])
             self.assertIn('POWERSHELL_BEGIN', run.call_args.args[0][-1])
 
+    def test_shortcut_start_runs_the_launcher_hidden_and_reports_in_a_message_box(self):
+        shown = []
+        with patch.object(bootstrap, 'WINDOWS', True), patch.object(sys, 'stdout', None), \
+             patch.object(bootstrap.subprocess, 'run') as run, \
+             patch.object(bootstrap, 'notice', lambda title, text: shown.append(text)), \
+             patch.object(sys, '_base_executable', '/runtime/pythonw.exe', create=True):
+            run.return_value.returncode = 0
+            self.assertEqual(bootstrap.windows_launcher([]), 0)
+            self.assertEqual(run.call_args.kwargs['creationflags'], bootstrap.NO_WINDOW)
+            # The runtime selector waits for the console interpreter, not pythonw.
+            self.assertTrue(run.call_args.kwargs['env']['TD_PREFERRED_PYTHON'].endswith('python.exe'))
+            self.assertNotIn('pythonw', run.call_args.kwargs['env']['TD_PREFERRED_PYTHON'])
+            with patch.object(sys, 'argv', ['bootstrap.py']), patch('updater.startup_ready', return_value=True), \
+                 patch.object(bootstrap, 'app_running', return_value=False), \
+                 patch.dict(os.environ, {}, clear=False):
+                os.environ.pop('TD_RUNTIME_READY', None)
+                run.return_value.returncode = 1
+                self.assertEqual(bootstrap.main(), 1)
+                with patch.object(bootstrap, 'app_running', return_value=True):
+                    self.assertEqual(bootstrap.main(), 0)
+        self.assertIn('Run Start.bat', shown[0])
+        self.assertIn('already running', shown[1])
+
+    def test_start_bat_launch_keeps_its_console(self):
+        with patch.object(bootstrap, 'WINDOWS', True), patch.object(bootstrap.subprocess, 'run') as run:
+            run.return_value.returncode = 0
+            bootstrap.windows_launcher([])
+            self.assertEqual(run.call_args.kwargs['creationflags'], 0)
+
     def test_new_environment_preserves_previous_environment_and_user_data(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
