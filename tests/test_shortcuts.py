@@ -71,6 +71,21 @@ class ShortcutTests(unittest.TestCase):
         # Paths travel as data, never inside the script text.
         self.assertNotIn(str(shortcuts.ROOT), command[-1])
 
+    def test_failed_attempt_offers_the_desktop_shortcut_again(self):
+        offered = []
+        def run(command, **kwargs):
+            offered.append(kwargs['env']['TD_DESKTOP'])
+            return type('Result', (), {'returncode': 1 if len(offered) == 1 else 0})()
+        with tempfile.TemporaryDirectory() as temp, patch('builtins.print'):
+            data_dir = Path(temp)
+            shortcuts.install(data_dir, run).join(5)
+            self.assertFalse((data_dir / 'shortcuts.json').exists())
+            shortcuts.install(data_dir, run).join(5)
+            self.assertTrue((data_dir / 'shortcuts.json').exists())
+            shortcuts.install(data_dir, run).join(5)
+        self.assertEqual(offered, ['create', 'create', 'update'])
+        self.assertIn("$ErrorActionPreference = 'Stop'", shortcuts.SCRIPT)
+
     def test_failing_powershell_never_stops_the_app(self):
         def run(command, **kwargs):
             raise OSError('PowerShell missing')

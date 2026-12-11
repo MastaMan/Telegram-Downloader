@@ -22,6 +22,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Values arrive as environment variables, so paths with quotes or spaces need no escaping.
 SCRIPT = r'''
+# Any failure ends the script with a non-zero exit code, so the desktop shortcut is offered again.
+$ErrorActionPreference = 'Stop'
 $shell = New-Object -ComObject WScript.Shell
 $links = @((Join-Path ([Environment]::GetFolderPath('Programs')) "$env:TD_NAME.lnk"))
 $desktop = Join-Path ([Environment]::GetFolderPath('Desktop')) "$env:TD_NAME.lnk"
@@ -116,15 +118,12 @@ def launcher_interpreter():
 
 
 def shortcut_environment(data_dir, icon):
-    """What the shortcut script needs; records that the desktop shortcut was offered once."""
-    marker = data_dir / 'shortcuts.json'
+    """What the shortcut script needs. The desktop shortcut is created until one was made successfully."""
     try:
-        state = json.loads(marker.read_text(encoding='utf-8'))
+        state = json.loads((data_dir / 'shortcuts.json').read_text(encoding='utf-8'))
     except (OSError, ValueError):
         state = {}
     desktop = 'update' if state.get('desktop') else 'create'
-    if desktop == 'create':
-        marker.write_text(json.dumps({'desktop': True}), encoding='utf-8')
     return dict(os.environ, TD_NAME=NAME, TD_TARGET=str(launcher_interpreter()),
                 TD_ARGUMENTS=f'"{ROOT / "bootstrap.py"}"', TD_FOLDER=str(ROOT), TD_ICON=str(icon),
                 TD_DESKTOP=desktop)
@@ -148,6 +147,10 @@ def install(data_dir, run=subprocess.run):
                          creationflags=NO_WINDOW)
             if result.returncode:
                 print(f'Shortcuts were not updated (PowerShell exit code {result.returncode}).', file=sys.stderr)
+                return
+            if environment['TD_DESKTOP'] == 'create':
+                # Recorded only now: after a failed attempt the next start tries the desktop shortcut again.
+                (data_dir / 'shortcuts.json').write_text(json.dumps({'desktop': True}), encoding='utf-8')
         except (OSError, subprocess.TimeoutExpired) as exc:
             print(f'Shortcuts were not updated ({type(exc).__name__}).', file=sys.stderr)
 

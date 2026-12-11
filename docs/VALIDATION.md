@@ -1,5 +1,13 @@
 # Validation and release limits
 
+## Patch release 1.0.20: the desktop shortcut is retried until it is created — 11 December 2026
+
+1.0.18 recorded the desktop shortcut in `shortcuts.json` before PowerShell had created it, so one failed first attempt (for example blocked by security software) meant the desktop shortcut never appeared; only the Start menu shortcut was retried. The marker is now written only after PowerShell exits with 0, and the script runs with `$ErrorActionPreference = 'Stop'` so any failure gives a non-zero exit code. A desktop shortcut the user deletes after a successful creation is still not brought back.
+
+Python **3.12** on macOS, offscreen Qt: **297 tests**, 287 passed and ten skipped (Windows DPAPI and nine launcher tests that need PowerShell). A new test covers a failed attempt followed by a successful one and a later refresh. Compilation, the environment probe, the demo start and whitespace checks passed; the documentation preview was refreshed to v1.0.20.
+
+Not exercised: real Windows shortcut creation, including a blocked first attempt.
+
 ## Patch release 1.0.19: one known-files record across channels, folder files, honest counters — 10 December 2026
 
 Written on the owner's Windows PC while a second channel (3D_Blocks, about 98,100 archives) was hunted after the first (Models Channel, 188,160 downloaded), and published from a fresh clone of 1.0.18.
