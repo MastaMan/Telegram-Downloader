@@ -8,7 +8,8 @@ import subprocess
 import sys
 import unittest
 from unittest.mock import patch
-from PySide6.QtCore import QLockFile, Qt
+from PySide6.QtCore import QDate, QLockFile, QPoint, QPointF, Qt
+from PySide6.QtGui import QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton, QProgressBar
 from shiboken6 import delete, isValid
@@ -254,6 +255,57 @@ class UITests(unittest.TestCase):
                 self.assertEqual(Path(open_url.call_args.args[0].toLocalFile()), root)
         window.close()
 
+    def test_uploaded_between_follows_the_filter_and_saves_valid_ranges(self):
+        window = Window(demo=True)
+        window.resize(1150, 640)
+        window.show()
+        window.cards['hunting'].set_expanded(True)
+        sent = []
+        window.send = lambda command, **kwargs: sent.append((command, kwargs))
+        # Shown with the default uploader filter, from 2018-01-01 to Any.
+        self.assertFalse(window.date_box.isHidden())
+        self.assertTrue(window.date_check.isChecked())
+        self.assertEqual((window.date_from.iso(), window.date_to.iso(), window.date_to.text()), ('2018-01-01', '', 'Any'))
+        # The fields share the narrow column without widening it or overlapping each other.
+        QApplication.processEvents()
+        column = window.date_box.parentWidget()
+        for field in (window.date_from, window.date_to):
+            self.assertLessEqual(field.mapTo(column, field.rect().topRight()).x(), column.width())
+        self.assertLess(window.date_from.geometry().right(), window.date_to.geometry().left())
+        # A text filter has no uniqid dates: the option is hidden.
+        window.filter_mode.setCurrentIndex(window.filter_mode.findData('text'))
+        window.filter_edit.setText('pack')
+        self.assertTrue(window.date_box.isHidden())
+        window.reset_filter()
+        self.assertFalse(window.date_box.isHidden())
+        sent.clear()
+        window.date_to.setDate(QDate(2016, 1, 1))
+        window.save_hunting()
+        self.assertTrue(window.date_from.property('invalid'))
+        self.assertEqual(sent, [])
+        window.date_to.setDate(QDate(2024, 6, 30))
+        window.save_hunting()
+        self.assertFalse(window.date_to.property('invalid'))
+        self.assertEqual((sent[-1][1]['date_from'], sent[-1][1]['date_to']), ('2018-01-01', '2024-06-30'))
+        # Delete makes a bound open; unchecking disables both fields.
+        window.date_to.setFocus()
+        window.date_to.lineEdit().selectAll()
+        QTest.keyClick(window.date_to, Qt.Key.Key_Delete)
+        self.assertEqual(window.date_to.iso(), '')
+        window.date_check.setChecked(False)
+        self.assertFalse(window.date_from.isEnabled())
+        self.assertFalse(sent[-1][1]['date_filter_enabled'])
+        window.close()
+
+    def test_date_field_ignores_the_wheel_without_focus(self):
+        window = Window(demo=True)
+        before = window.date_from.date()
+        event = QWheelEvent(QPointF(5, 5), QPointF(5, 5), QPoint(0, 0), QPoint(0, 120), Qt.MouseButton.NoButton,
+                            Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
+        QApplication.sendEvent(window.date_from, event)
+        self.assertEqual(window.date_from.date(), before)
+        window.close()
+
     def test_hunting_controls_validate_pin_and_hunt(self):
         window = Window(demo=True)
         sent = []
@@ -266,7 +318,8 @@ class UITests(unittest.TestCase):
         window.filter_mode.setCurrentIndex(window.filter_mode.findData('text'))
         self.assertFalse(window.filter_edit.property('invalid'))
         self.assertEqual(sent[-1], ('hunting', {'name_filter_enabled': True, 'name_filter_mode': 'text',
-                                                'name_filter': '(broken', 'skip_known': True}))
+                                                'name_filter': '(broken', 'skip_known': True,
+                                                'date_filter_enabled': True, 'date_from': '2018-01-01', 'date_to': ''}))
         window.reset_filter()
         self.assertEqual(window.filter_edit.text(), DEFAULT_NAME_FILTER)
         self.assertEqual(window.filter_mode.currentData(), 'regex')

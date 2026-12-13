@@ -1,4 +1,5 @@
 """Durable, account-scoped queue; no Telegram credentials in this database."""
+from datetime import date, datetime, timezone
 import json
 import os
 import re
@@ -51,6 +52,62 @@ def archives_in_folder(folder):
                     pass  # Removed or locked while listing.
     return found
 SKIP_FILTER = 'Skipped: the filename does not match the name filter.'
+SKIP_DATE = 'Skipped: the upload date in the filename is outside the Uploaded between dates.'
+# The first 8 of the 13 uniqid() digits are the upload time in Unix seconds (hexadecimal),
+# so 663926.57f8c54757f0c.zip was uploaded on 2016-10-08.
+UNIQID_TIME = re.compile(r'^\d+[._]([0-9a-f]{8})[0-9a-f]{5}', re.IGNORECASE)
+# A filter that lets this name through selects uploader names, so their dates are meaningful.
+UPLOADER_SAMPLE = '7407604.67a7dac35b142.rar'
+DEFAULT_DATE_FROM = '2018-01-01'
+
+
+def upload_date(name):
+    """The UTC upload date encoded in an uploader archive name, or None."""
+    match = UNIQID_TIME.match(name.strip())
+    if not match:
+        return None
+    try:
+        return datetime.fromtimestamp(int(match[1], 16), timezone.utc).date()
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def parse_day(value):
+    """An ISO date string from settings, or None for an empty bound."""
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(str(value))
+    except ValueError:
+        raise ValueError(f'Invalid date: {value}') from None
+
+
+def date_range_applies(settings):
+    """Uploaded between is offered only while the name filter selects uploader names."""
+    try:
+        matcher = name_matcher(settings)
+    except ValueError:
+        return False
+    return matcher is not None and matcher(UPLOADER_SAMPLE)
+
+
+def date_checker(settings):
+    """Return a predicate for upload dates inside the range, or None when the rule is off.
+
+    Names without a uniqid date are not affected."""
+    if not settings.get('date_filter_enabled', True) or not date_range_applies(settings):
+        return None
+    start = parse_day(settings.get('date_from', DEFAULT_DATE_FROM))
+    end = parse_day(settings.get('date_to', ''))
+    if start and end and start > end:
+        raise ValueError('The first date of Uploaded between is after the second.')
+    if not start and not end:
+        return None
+
+    def inside(name):
+        day = upload_date(name)
+        return day is None or ((start is None or day >= start) and (end is None or day <= end))
+    return inside
 
 
 def name_matcher(settings):
@@ -70,8 +127,9 @@ def name_matcher(settings):
 
 class SkipRules:
     """Global download rules shared by all chats: name filter and known files."""
-    def __init__(self, matcher, known):
+    def __init__(self, matcher, known, dates=None):
         self.matcher = matcher
+        self.dates = dates
         # (case-folded names, document IDs) completed in any chat, or None when off.
         self.known = known
         # Model numbers of those names: another archive of the same model counts as known.
@@ -85,6 +143,8 @@ class SkipRules:
                 return SKIP_KNOWN
         if self.matcher is not None and not self.matcher(job['name']):
             return SKIP_FILTER
+        if self.dates is not None and not self.dates(job['name']):
+            return SKIP_DATE
         return None
 
     def claim(self, job):

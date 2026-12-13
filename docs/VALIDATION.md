@@ -1,5 +1,15 @@
 # Validation and release limits
 
+## Patch release 1.0.21: Uploaded between, skipping archives uploaded before 2018 by default — 13 December 2026
+
+The owner asked to skip old archives by the upload date in their uploader names. The first 8 of the 13 `uniqid()` digits are Unix seconds, so `663926.57f8c54757f0c.zip` was uploaded on 2016-10-08 and `7407604.67a7dac35b142.rar` on 2025-02-08. The **Hunting** card has a new **Uploaded between** option, on by default from `2018-01-01` to **Any**. It is shown and applied only while the name filter accepts uploader names (as the default regex does); names without a uniqid are not affected. The new `SKIP_DATE` reason uses the existing skip and restore path, so a changed range takes effect at once, and an existing installation starts skipping pre-2018 uploads after updating. Dates are validated in the UI and in the `hunting` command; a first date after the second is rejected. The UI was shown to the owner as a mockup before implementation.
+
+The fields share the 240-pixel settings column and the compact Settings dialog without widening or overlapping; the date field draws the same Lucide chevron as the combo boxes, the calendar popup (navigation, month menu, year editor, day grid) follows the dark design, and the mouse wheel changes a date only when its field has focus. Offscreen renders of the normal card, an invalid range, the compact dialog, the calendar, the month menu and the year editor were inspected.
+
+Python **3.12** on macOS, offscreen Qt: **302 tests**, 292 passed and ten skipped (Windows DPAPI and nine launcher tests that need PowerShell). New tests cover upload dates of uploader names, when the rule applies, open and invalid ranges, skipping pre-2018 uploads in a download pass with live restore after a range change and rejected invalid dates, and the UI controls: visibility with the filter, layout in the column, red outline for an invalid range, saved values, Delete for **Any**, disabling, and the wheel without focus. Compilation, the environment probe, the demo start and whitespace checks passed; the documentation preview was refreshed to v1.0.21.
+
+Not exercised: a live Telegram download pass with the date range on the owner's queues, and the calendar popup on real Windows.
+
 ## Patch release 1.0.20: the desktop shortcut is retried until it is created — 11 December 2026
 
 1.0.18 recorded the desktop shortcut in `shortcuts.json` before PowerShell had created it, so one failed first attempt (for example blocked by security software) meant the desktop shortcut never appeared; only the Start menu shortcut was retried. The marker is now written only after PowerShell exits with 0, and the script runs with `$ErrorActionPreference = 'Stop'` so any failure gives a non-zero exit code. A desktop shortcut the user deletes after a successful creation is still not brought back.

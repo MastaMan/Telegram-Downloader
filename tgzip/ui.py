@@ -3,15 +3,17 @@ import re
 import time
 from pathlib import Path
 import qrcode
-from PySide6.QtCore import Qt, QTimer, QUrl, QRect, QPointF, QSettings
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontMetrics, QImage, QPainter, QPixmap, QPalette, QPen, QPolygonF, QIntValidator
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+from PySide6.QtCore import Qt, QTimer, QUrl, QRect, QPointF, QSettings, QDate
+from PySide6.QtGui import (QColor, QDesktopServices, QFont, QFontMetrics, QIcon, QImage, QPainter, QPixmap, QPalette, QPen,
+                           QPolygonF, QIntValidator, QTextCharFormat)
+from PySide6.QtWidgets import (QAbstractItemView, QCalendarWidget, QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox,
     QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QInputDialog,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
     QSizePolicy, QScrollArea, QStyledItemDelegate, QStyleOptionButton, QStyleOptionViewItem, QStyleOptionComboBox, QStyle,
-    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+    QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 from .security import validate_keys
-from .storage import parallel_downloads, speed_limit, SPEED_LIMITS, QUEUE_PAGE_SIZE, DEFAULT_NAME_FILTER
+from .storage import (parallel_downloads, speed_limit, SPEED_LIMITS, QUEUE_PAGE_SIZE, DEFAULT_NAME_FILTER, DEFAULT_DATE_FROM,
+                      date_range_applies)
 from . import __version__
 from .activity_view import ActivityDialog
 
@@ -46,9 +48,10 @@ QPushButton#accent { background: #1c3540; color: #80d7e4; border-color: #2e5966;
 QPushButton#accent:hover { background: #24434f; border-color: #80d7e4; }
 QPushButton#accent:checked { background: #2a5563; color: #c8f3fa; border-color: #80d7e4; }
 QPushButton#accent:disabled { background: #17222b; color: #5f7880; border-color: #22323b; }
-QLineEdit, QComboBox { background: #0f1828; border: 1px solid #33445f; border-radius: 4px; padding: 2px 6px; min-height: 18px; selection-background-color: #3868ae; }
-QLineEdit:focus, QComboBox:focus { border-color: #5996ff; }
-QLineEdit[invalid="true"] { border-color: #ff7a80; }
+QLineEdit, QComboBox, QDateEdit { background: #0f1828; border: 1px solid #33445f; border-radius: 4px; padding: 2px 6px; min-height: 18px; selection-background-color: #3868ae; }
+QLineEdit:focus, QComboBox:focus, QDateEdit:focus { border-color: #5996ff; }
+QLineEdit[invalid="true"], QDateEdit[invalid="true"] { border-color: #ff7a80; }
+QDateEdit:disabled, QComboBox:disabled, QLineEdit:disabled { color: #6d7b90; border-color: #263249; }
 QListWidget { background: #0f1828; border: 1px solid #33445f; border-radius: 4px; padding: 1px; outline: none; }
 QListWidget::item { padding: 1px 6px; border-radius: 3px; }
 QListWidget::item:hover { background: #1f2d44; }
@@ -68,6 +71,25 @@ QComboBox { padding-right: 26px; }
 QComboBox QAbstractItemView { background: #162236; color: #eaf0fa; selection-background-color: #305588; }
 QComboBox::drop-down { width: 22px; border: none; }
 QComboBox::down-arrow { image: none; width: 0; height: 0; }
+QDateEdit { padding: 2px 0 2px 5px; }
+QDateEdit::drop-down { width: 16px; border: none; }
+QDateEdit::down-arrow { image: none; width: 0; height: 0; }
+QCalendarWidget { background: #162236; border: 1px solid #33445f; }
+QCalendarWidget QWidget#qt_calendar_navigationbar { background: #162236; border-bottom: 1px solid #253247; }
+QCalendarWidget QToolButton { color: #eaf0fa; background: transparent; border: none; border-radius: 4px;
+    padding: 2px 6px; font-weight: 600; min-height: 18px; }
+QCalendarWidget QToolButton:hover { background: #304460; }
+QCalendarWidget QToolButton:pressed { background: #17243a; }
+QCalendarWidget QToolButton::menu-indicator { image: none; width: 0; }
+QCalendarWidget QMenu { background: #162236; color: #eaf0fa; border: 1px solid #33445f; padding: 2px; }
+QCalendarWidget QMenu::item { padding: 3px 14px; border-radius: 3px; }
+QCalendarWidget QMenu::item:selected { background: #305588; }
+QCalendarWidget QSpinBox { background: #0f1828; color: #eaf0fa; border: 1px solid #5996ff; border-radius: 4px;
+    padding: 1px 4px; selection-background-color: #3868ae; }
+QCalendarWidget QSpinBox::up-button, QCalendarWidget QSpinBox::down-button { width: 0; border: none; }
+QCalendarWidget QAbstractItemView { background: #0f1828; color: #eaf0fa; selection-background-color: #305588;
+    selection-color: #ffffff; outline: none; border: none; }
+QCalendarWidget QAbstractItemView:disabled { color: #4a5a72; }
 QProgressBar { background: #26334a; border: none; border-radius: 3px; min-height: 6px; max-height: 6px; }
 QProgressBar::chunk { background: #5c9aff; border-radius: 3px; }
 QProgressBar#overall::chunk { background: #48cbb5; }
@@ -133,6 +155,91 @@ class ArrowComboBox(QComboBox):
         painter.setPen(QPen(QColor(color), 2, Qt.PenStyle.SolidLine,
                             Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
         # Lucide chevron-down: m6 9 6 6 6-6. See THIRD_PARTY_NOTICES.md.
+        painter.drawPolyline(QPolygonF([QPointF(6, 9), QPointF(12, 15), QPointF(18, 9)]))
+
+
+def chevron_icon(points, color='#c7d2e3'):
+    """A Lucide chevron as an icon, for buttons whose native arrows do not fit the dark design."""
+    pixmap = QPixmap(16, 16)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.scale(16 / 24, 16 / 24)
+    painter.setPen(QPen(QColor(color), 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    painter.drawPolyline(QPolygonF([QPointF(x, y) for x, y in points]))
+    painter.end()
+    return QIcon(pixmap)
+
+
+# QDateEdit shows its minimum date as this text: an open end of the Uploaded between range.
+ANY_DATE = QDate(2000, 1, 1)
+
+
+class DateEdit(QDateEdit):
+    """A compact date field with the dropdown chevron and a calendar in the dark design.
+
+    The earliest date reads "Any" (no bound); Delete or Backspace sets it."""
+
+    def __init__(self):
+        super().__init__()
+        self.setDisplayFormat('yyyy-MM-dd')
+        self.setCalendarPopup(True)
+        self.setDateRange(ANY_DATE, QDate(2105, 12, 31))
+        self.setSpecialValueText('Any')
+        self.setDate(ANY_DATE)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        # Narrow left column: the two fields share the row instead of widening the panel.
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setMinimumWidth(70)
+        calendar = QCalendarWidget()
+        calendar.setGridVisible(False)
+        calendar.setVerticalHeaderFormat(QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader)
+        calendar.setFirstDayOfWeek(Qt.DayOfWeek.Monday)
+        calendar.setMinimumDate(ANY_DATE.addDays(1))
+        header = QTextCharFormat()
+        header.setForeground(QColor('#99abc3'))
+        header.setBackground(QColor('#162236'))
+        calendar.setHeaderTextFormat(header)
+        weekend = QTextCharFormat()
+        weekend.setForeground(QColor('#9cc3ff'))
+        for day in (Qt.DayOfWeek.Saturday, Qt.DayOfWeek.Sunday):
+            calendar.setWeekdayTextFormat(day, weekend)
+        for name, points in (('qt_calendar_prevmonth', ((15, 18), (9, 12), (15, 6))),
+                             ('qt_calendar_nextmonth', ((9, 18), (15, 12), (9, 6)))):
+            arrow = calendar.findChild(QToolButton, name)
+            if arrow is not None:
+                arrow.setIcon(chevron_icon(points))
+        self.setCalendarWidget(calendar)
+
+    def iso(self):
+        return '' if self.date() == ANY_DATE else self.date().toString('yyyy-MM-dd')
+
+    def set_iso(self, value):
+        day = QDate.fromString(value or '', 'yyyy-MM-dd')
+        self.setDate(day if day.isValid() else ANY_DATE)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and (
+                self.lineEdit().hasSelectedText() or self.date() == ANY_DATE):
+            self.setDate(ANY_DATE)
+            return
+        super().keyPressEvent(event)
+
+    def wheelEvent(self, event):
+        # Scrolling the settings panel must not change a date under the pointer.
+        if self.hasFocus():
+            super().wheelEvent(event)
+        else:
+            event.ignore()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.translate(self.width() - 16, self.height() / 2 - 6)
+        painter.scale(12 / 24, 12 / 24)
+        color = '#a8b9cf' if self.isEnabled() else '#53647d'
+        painter.setPen(QPen(QColor(color), 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
         painter.drawPolyline(QPolygonF([QPointF(6, 9), QPointF(12, 15), QPointF(18, 9)]))
 
 
@@ -629,12 +736,14 @@ class Window(QMainWindow):
         self.filter_check = CheckBox('Name filter')
         self.filter_check.setToolTip('Download only archives whose filename matches. Applies to all chats.')
         self.filter_check.toggled.connect(self.save_hunting)
+        self.filter_check.toggled.connect(self.refresh_date_box)
         filter_row.addWidget(self.filter_check, 1)
         self.filter_mode = ArrowComboBox()
         self.filter_mode.addItem('Regex', 'regex')
         self.filter_mode.addItem('Text', 'text')
         self.filter_mode.setToolTip('Regex: Python regular expression, case sensitive. Text: part of the filename, any case.')
         self.filter_mode.currentIndexChanged.connect(self.save_hunting)
+        self.filter_mode.currentIndexChanged.connect(self.refresh_date_box)
         filter_row.addWidget(self.filter_mode)
         hunt_layout.addLayout(filter_row)
         pattern_row = QHBoxLayout()
@@ -647,6 +756,38 @@ class Window(QMainWindow):
         self.filter_reset.setToolTip('Restore the default pattern: ' + DEFAULT_NAME_FILTER)
         pattern_row.addWidget(self.filter_reset)
         hunt_layout.addLayout(pattern_row)
+        # Shown only while the filter selects uploader names, whose uniqid holds the upload time.
+        self.date_box = QWidget()
+        self.date_box.setObjectName('transparent')
+        date_layout = QVBoxLayout(self.date_box)
+        date_layout.setContentsMargins(0, 0, 0, 0)
+        date_layout.setSpacing(4)
+        self.date_check = CheckBox('Uploaded between')
+        self.date_check.setToolTip('Download only archives whose upload date, read from the uniqid in the filename, '
+                                   'is inside this range. Names without a uniqid are not affected.')
+        self.date_check.toggled.connect(self.refresh_date_box)
+        self.date_check.toggled.connect(self.save_hunting)
+        date_layout.addWidget(self.date_check)
+        date_row = QHBoxLayout()
+        date_row.setSpacing(4)
+        self.date_from = DateEdit()
+        self.date_from.set_iso(DEFAULT_DATE_FROM)
+        self.date_from.setToolTip('Earliest upload date. Delete or Backspace: Any.')
+        date_row.addWidget(self.date_from, 1)
+        date_row.addWidget(label('–', 'muted'))
+        self.date_to = DateEdit()
+        self.date_to.setToolTip('Latest upload date. Delete or Backspace: Any.')
+        date_row.addWidget(self.date_to, 1)
+        date_layout.addLayout(date_row)
+        # Typing a year changes the date several times; save once the field settles.
+        self.date_timer = QTimer(self)
+        self.date_timer.setSingleShot(True)
+        self.date_timer.setInterval(700)
+        self.date_timer.timeout.connect(self.save_hunting)
+        for field in (self.date_from, self.date_to):
+            field.dateChanged.connect(self.date_changed)
+            field.editingFinished.connect(self.save_hunting)
+        hunt_layout.addWidget(self.date_box)
         self.skip_check = CheckBox('Skip already downloaded')
         self.skip_check.setToolTip('Skip archives whose name, model number or Telegram file was already downloaded '
                                    'or marked in any chat, or that lie anywhere in the download folder.')
@@ -898,6 +1039,10 @@ class Window(QMainWindow):
             hunting = ('Regex' if values.get('name_filter_mode', 'regex') == 'regex' else 'Text') + ' filter'
         else:
             hunting = 'No filter'
+        if values.get('date_filter_enabled', True) and date_range_applies(values):
+            start, end = values.get('date_from', DEFAULT_DATE_FROM)[:4], values.get('date_to', '')[:4]
+            if start or end:
+                hunting += f' · {start or "any"}–{end or "now"}'
         if values.get('skip_known', True):
             hunting += ' · skip downloaded'
         self.cards['hunting'].set_summary(hunting)
@@ -1086,19 +1231,51 @@ class Window(QMainWindow):
         self.filter_edit.style().unpolish(self.filter_edit)
         self.filter_edit.style().polish(self.filter_edit)
         self.filter_edit.setToolTip(error or 'Archives are downloaded only when their filename matches this pattern.')
+        self.refresh_date_box()
         return not error
 
+    def refresh_date_box(self):
+        if not hasattr(self, 'date_box'):
+            return
+        candidate = {'name_filter_enabled': self.filter_check.isChecked(), 'name_filter_mode': self.filter_mode.currentData(),
+                     'name_filter': self.filter_edit.text()}
+        self.date_box.setVisible(date_range_applies(candidate))
+        enabled = self.date_check.isEnabled() and self.date_check.isChecked()
+        for field in (self.date_from, self.date_to):
+            field.setEnabled(enabled)
+
+    def date_range_valid(self):
+        start, end = self.date_from.iso(), self.date_to.iso()
+        error = bool(start and end and start > end)
+        for field in (self.date_from, self.date_to):
+            field.setProperty('invalid', error)
+            field.style().unpolish(field)
+            field.style().polish(field)
+        return not error
+
+    def date_changed(self):
+        self.date_range_valid()
+        self.date_timer.start()
+
     def save_hunting(self):
-        if not self.validate_filter():
+        self.date_timer.stop()
+        self.refresh_date_box()
+        if not self.validate_filter() or not self.date_range_valid():
             return
         values = {'name_filter_enabled': self.filter_check.isChecked(),
                   'name_filter_mode': self.filter_mode.currentData(),
                   'name_filter': self.filter_edit.text(),
-                  'skip_known': self.skip_check.isChecked()}
+                  'skip_known': self.skip_check.isChecked(),
+                  'date_filter_enabled': self.date_check.isChecked(),
+                  'date_from': self.date_from.iso(),
+                  'date_to': self.date_to.iso()}
         current = {'name_filter_enabled': self.settings_values.get('name_filter_enabled', True),
                    'name_filter_mode': self.settings_values.get('name_filter_mode', 'regex'),
                    'name_filter': self.settings_values.get('name_filter', DEFAULT_NAME_FILTER),
-                   'skip_known': self.settings_values.get('skip_known', True)}
+                   'skip_known': self.settings_values.get('skip_known', True),
+                   'date_filter_enabled': self.settings_values.get('date_filter_enabled', True),
+                   'date_from': self.settings_values.get('date_from', DEFAULT_DATE_FROM),
+                   'date_to': self.settings_values.get('date_to', '')}
         if values != current:
             self.send('hunting', **values)
 
@@ -1184,8 +1361,10 @@ class Window(QMainWindow):
         self.import_btn.setEnabled(idle and bool(self.folder) and not (self.database_info or {}).get('error'))
         self.backup_btn.setEnabled(self.state != 'updating' and not (self.database_info or {}).get('error'))
         self.pinned_list.setEnabled(bool(self.account) and self.state not in {'updating', 'authorizing'})
-        for widget in (self.filter_check, self.filter_mode, self.filter_edit, self.filter_reset, self.skip_check, self.per_chat_check):
+        for widget in (self.filter_check, self.filter_mode, self.filter_edit, self.filter_reset, self.skip_check, self.per_chat_check,
+                       self.date_check, self.date_from, self.date_to):
             widget.setEnabled(self.state != 'updating')
+        self.refresh_date_box()
 
     def update_summary(self, summary):
         skipped = summary.get('skipped', 0)
@@ -1427,7 +1606,8 @@ class Window(QMainWindow):
             self.folder_label.setText(Path(self.folder).name if self.folder else 'Choose a download folder')
             self.folder_label.setToolTip(self.folder)
             self.settings_values = dict(value)
-            controls = (self.filter_check, self.filter_mode, self.filter_edit, self.skip_check, self.per_chat_check)
+            controls = (self.filter_check, self.filter_mode, self.filter_edit, self.skip_check, self.per_chat_check,
+                        self.date_check, self.date_from, self.date_to)
             for widget in controls:
                 widget.blockSignals(True)
             self.filter_check.setChecked(value.get('name_filter_enabled', True))
@@ -1437,6 +1617,10 @@ class Window(QMainWindow):
                 self.filter_edit.setCursorPosition(0)
             self.skip_check.setChecked(value.get('skip_known', True))
             self.per_chat_check.setChecked(value.get('folder_per_chat', False))
+            self.date_check.setChecked(value.get('date_filter_enabled', True))
+            if not (self.date_from.hasFocus() or self.date_to.hasFocus()):
+                self.date_from.set_iso(value.get('date_from', DEFAULT_DATE_FROM))
+                self.date_to.set_iso(value.get('date_to', ''))
             for widget in controls:
                 widget.blockSignals(False)
             self.validate_filter()

@@ -15,7 +15,7 @@ from PySide6.QtCore import QObject, Signal
 from .security import Vault, validate_keys, import_legacy_session
 from .storage import (parallel_downloads, speed_limit, Store, atomic_write, load_settings, safe_name, archive_extension,
                       name_matcher, SkipRules, FILTER_MODES, SKIP_KNOWN, SKIP_FILTER, is_network_path, FilenameAllocator,
-                      archives_in_folder)
+                      archives_in_folder, date_checker, parse_day, SKIP_DATE)
 from .transfer import download, DownloadLimiter, TransferError
 from .archive_check import check_archive, find_winrar, quarantine_destination, move_to_quarantine
 from .filename_restore import legacy_source, fingerprint, rename_completed, restore_move
@@ -382,7 +382,7 @@ class Engine:
                 self.emit('settings', self.settings)
             elif command == 'hunting':
                 values = {}
-                for key in ('name_filter_enabled', 'skip_known', 'folder_per_chat'):
+                for key in ('name_filter_enabled', 'skip_known', 'folder_per_chat', 'date_filter_enabled'):
                     if key in args:
                         values[key] = bool(args[key])
                 if 'name_filter_mode' in args:
@@ -392,7 +392,12 @@ class Engine:
                 if 'name_filter' in args:
                     values['name_filter'] = str(args['name_filter'])[:1000]
                 try:
+                    for key in ('date_from', 'date_to'):
+                        if key in args:
+                            day = parse_day(args[key]) if args[key] else None
+                            values[key] = day.isoformat() if day else ''
                     name_matcher(dict(self.settings, **values))
+                    date_checker(dict(self.settings, **values))
                 except ValueError as exc:
                     raise TransferError(str(exc)) from None
                 self.settings.update(values)
@@ -909,13 +914,18 @@ class Engine:
                 # Keep files claimed by the running pass.
                 known[0].update(previous.known[0])
                 known[1].update(previous.known[1])
-        return SkipRules(matcher, known)
+        try:
+            dates = date_checker(self.settings)
+        except ValueError as exc:
+            raise TransferError(str(exc)) from None
+        return SkipRules(matcher, known, dates)
 
     def apply_rules(self, account, chat, rules=None):
         counts = self.store.apply_skip_rules(account, chat, rules or self.build_rules())
         if counts:
-            self.emit('log', f'Hunting rules skip {counts[SKIP_KNOWN]:,} already downloaded and '
-                             f'{counts[SKIP_FILTER]:,} not matching the name filter. See the Skipped view.')
+            self.emit('log', f'Hunting rules skip {counts[SKIP_KNOWN]:,} already downloaded, '
+                             f'{counts[SKIP_FILTER]:,} not matching the name filter and '
+                             f'{counts[SKIP_DATE]:,} uploaded outside the Uploaded between dates. See the Skipped view.')
         return counts
 
     async def hunt(self):

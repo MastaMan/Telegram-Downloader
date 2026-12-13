@@ -8,7 +8,9 @@ from unittest.mock import patch
 
 from telethon import errors
 from tgzip.engine import Engine
-from tgzip.storage import DEFAULT_NAME_FILTER, SKIP_FILTER, SKIP_KNOWN, model_number, name_matcher
+from datetime import date
+from tgzip.storage import (DEFAULT_NAME_FILTER, SKIP_DATE, SKIP_FILTER, SKIP_KNOWN, date_checker, date_range_applies,
+                           model_number, name_matcher, upload_date)
 from tgzip.transfer import TransferError
 
 
@@ -36,6 +38,32 @@ class NameMatcherTests(unittest.TestCase):
                              ('02.part1.rar', None), ('Readable name.rar', None), ('2153362.18121w2231498.rar', None),
                              ('pack.rar', None)):
             self.assertEqual(model_number(name), number, name)
+
+    def test_upload_date_of_uploader_names(self):
+        for name, day in (('663926.57f8c54757f0c.zip', date(2016, 10, 8)), ('7407604.67A7DAC35B142.RAR', date(2025, 2, 8)),
+                          ('1001616_58e8f21dc5be4.rar', date(2017, 4, 8)), ('02.part1.rar', None),
+                          ('Readable name.rar', None), ('2153362.18121w2231498.rar', None)):
+            self.assertEqual(upload_date(name), day, name)
+
+    def test_date_range_follows_the_uploader_filter(self):
+        # Defaults: the uploader filter is on and archives uploaded before 2018 are skipped.
+        inside = date_checker({})
+        self.assertFalse(inside('663926.57f8c54757f0c.zip'))
+        self.assertTrue(inside('1.5a497a00a0000.rar'))   # 2018-01-01 00:00 UTC
+        self.assertTrue(inside('7407604.67a7dac35b142.rar'))
+        self.assertTrue(inside('Readable name.rar'))     # no uniqid: not affected
+        # Only offered while the name filter selects uploader names.
+        self.assertTrue(date_range_applies({}))
+        self.assertIsNone(date_checker({'name_filter_mode': 'text', 'name_filter': 'pack'}))
+        self.assertIsNone(date_checker({'name_filter_enabled': False}))
+        self.assertIsNone(date_checker({'date_filter_enabled': False}))
+        self.assertIsNone(date_checker({'date_from': '', 'date_to': ''}))
+        until = date_checker({'date_from': '', 'date_to': '2019-12-31'})
+        self.assertTrue(until('663926.57f8c54757f0c.zip'))
+        self.assertFalse(until('7407604.67a7dac35b142.rar'))
+        for bad in ({'date_from': '2020-01-01', 'date_to': '2019-01-01'}, {'date_from': '2018-13-01'}):
+            with self.assertRaises(ValueError):
+                date_checker(bad)
 
     def test_text_mode_disabled_filter_and_invalid_regex(self):
         matches = name_matcher({'name_filter_mode': 'text', 'name_filter': 'Pack'})
@@ -108,7 +136,7 @@ class HuntingTests(unittest.IsolatedAsyncioTestCase):
         page = self.engine.store.queue_page(123, -100, 'skipped')
         self.assertEqual([row['message'] for row in page['rows']], [10, 11, 12, 15])
         self.assertEqual(self.engine.store.queue_page(123, -100, 'unfinished')['matching'], 0)
-        self.assertTrue(any(name == 'log' and 'skip 2 already downloaded and 1 not matching' in value
+        self.assertTrue(any(name == 'log' and 'skip 2 already downloaded, 1 not matching' in value
                             for name, value in self.events))
 
     async def test_same_model_from_another_channel_or_format_is_skipped(self):
@@ -156,6 +184,27 @@ class HuntingTests(unittest.IsolatedAsyncioTestCase):
         self.add(-100, 3, '3.67a7dac35b143.rar', state='skipped', size=5000)
         summary = self.engine.store.summary(123, -100)
         self.assertEqual((summary['total'], summary['skipped'], summary['bytes'], summary['received']), (3, 1, 400, 100))
+
+    async def test_archives_uploaded_before_2018_are_skipped_by_default(self):
+        self.add(-100, 10, '663926.57f8c54757f0c.zip')    # 2016
+        self.add(-100, 11, '1001616_58e8f21dc5be4.rar')   # 2017, matched by date only
+        self.add(-100, 12, '2573237.5d9c584e49fcc.rar')   # 2019
+        await self.download()
+        self.assertEqual(self.fetched, [12])
+        self.assertEqual((self.job(-100, 10)['state'], self.job(-100, 10)['error']), ('skipped', SKIP_DATE))
+        self.assertEqual(self.job(-100, 11)['error'], SKIP_FILTER)   # underscore names fail the default filter first
+        self.assertTrue(any(name == 'log' and '1 uploaded outside the Uploaded between dates' in value
+                            for name, value in self.events))
+        # Moving the first date back restores the file at once; the range is validated.
+        await self.engine.command('hunting', date_from='2016-01-01')
+        self.assertEqual(self.job(-100, 10)['state'], 'queued')
+        self.assertEqual(self.engine.settings['date_from'], '2016-01-01')
+        await self.engine.command('hunting', date_filter_enabled=False, date_from='2018-01-01')
+        self.assertEqual(self.job(-100, 10)['state'], 'queued')
+        for bad in ({'date_from': '2020-01-01', 'date_to': '2019-01-01'}, {'date_to': 'tomorrow'}):
+            with self.assertRaises(TransferError):
+                await self.engine.command('hunting', date_filter_enabled=True, **bad)
+        self.assertFalse(self.engine.settings['date_filter_enabled'])
 
     async def test_relaxed_rules_restore_skipped_files_for_next_pass(self):
         self.add(-200, 1, 'pack.rar', document=501, state='done')
